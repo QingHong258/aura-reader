@@ -55,7 +55,7 @@
 需要 Python 3.10+：
 
 ```bash
-git clone https://github.com/<你的用户名>/AuraReader.git
+git clone https://github.com/QingHong258/AuraReader.git
 cd AuraReader
 pip install -r requirements.txt
 python launcher.py
