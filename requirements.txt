@@ -1,0 +1,2 @@
+pymupdf>=1.25.0
+edge-tts>=7.0.0

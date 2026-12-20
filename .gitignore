@@ -1,0 +1,22 @@
+# Local user data & secrets (NEVER commit)
+data/
+storage.json
+*.env
+
+# Python / build artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.spec
+*.zip
+_embedded_assets.py
+version_info.txt
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.lnk
+*.vbs

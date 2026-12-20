@@ -1,0 +1,949 @@
+import asyncio
+from collections import OrderedDict
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import edge_tts
+from parsers import parse_book, parse_pdf_chapter
+
+if getattr(sys, 'frozen', False):
+    ROOT = os.path.dirname(os.path.abspath(sys.executable))
+    BUNDLE_DIR = getattr(sys, '_MEIPASS', ROOT)
+else:
+    ROOT = os.path.dirname(os.path.abspath(__file__))
+    BUNDLE_DIR = ROOT
+
+STATIC_DIR = os.path.join(BUNDLE_DIR, 'static')
+DEFAULT_DATA_DIR = os.path.join(ROOT, 'data')
+STORAGE_CONFIG_FILE = os.path.join(ROOT, 'storage.json')
+
+DATA_DIR = DEFAULT_DATA_DIR
+BOOKS_DIR = os.path.join(DATA_DIR, 'books')
+COVERS_DIR = os.path.join(DATA_DIR, 'covers')
+TTS_CACHE_DIR = os.path.join(DATA_DIR, 'tts_cache')
+PDF_CACHE_DIR = os.path.join(DATA_DIR, 'pdf_cache')
+LIBRARY_FILE = os.path.join(DATA_DIR, 'library.json')
+HIGHLIGHTS_FILE = os.path.join(DATA_DIR, 'highlights.json')
+SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
+
+
+def _apply_data_dir(target_dir: str):
+    global DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR
+    global LIBRARY_FILE, HIGHLIGHTS_FILE, SETTINGS_FILE
+    DATA_DIR = os.path.abspath(target_dir)
+    BOOKS_DIR = os.path.join(DATA_DIR, 'books')
+    COVERS_DIR = os.path.join(DATA_DIR, 'covers')
+    TTS_CACHE_DIR = os.path.join(DATA_DIR, 'tts_cache')
+    PDF_CACHE_DIR = os.path.join(DATA_DIR, 'pdf_cache')
+    LIBRARY_FILE = os.path.join(DATA_DIR, 'library.json')
+    HIGHLIGHTS_FILE = os.path.join(DATA_DIR, 'highlights.json')
+    SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
+    for d in (STATIC_DIR, DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR):
+        os.makedirs(d, exist_ok=True)
+
+
+def _init_storage():
+    chosen = DEFAULT_DATA_DIR
+    if os.path.isfile(STORAGE_CONFIG_FILE):
+        try:
+            with open(STORAGE_CONFIG_FILE, 'r', encoding='utf-8') as f:
+                cfg = json.load(f)
+            cand = (cfg.get('dataDir') or '').strip()
+            if cand and os.path.isabs(cand):
+                chosen = cand
+        except Exception:
+            pass
+    _apply_data_dir(chosen)
+
+
+_init_storage()
+
+_LOCK = threading.Lock()
+_PARSED_CACHE = OrderedDict()  # book_id -> parsed dict (LRU, max 3 books)
+_PARSED_CACHE_MAX = 3
+
+
+def _cache_put_parsed(bid: str, parsed: dict):
+    _PARSED_CACHE[bid] = parsed
+    _PARSED_CACHE.move_to_end(bid)
+    while len(_PARSED_CACHE) > _PARSED_CACHE_MAX:
+        _PARSED_CACHE.popitem(last=False)
+
+DEFAULT_SETTINGS = {
+    'theme': 'warm-ink',  # 'warm-ink' | 'mint-sage'
+    'fontFamily': 'serif',  # 'serif' | 'kai' | 'sans'
+    'fontSize': 19,
+    'lineHeight': 1.9,
+    'contentWidth': 740,
+    'aiBaseUrl': 'https://api.openai.com/v1',
+    'aiApiKey': '',
+    'aiModel': 'gpt-4o-mini',
+    'aiSystemPrompt': '你是一位温和、博学、敏锐的共读伙伴。请紧扣用户引用的原文段落进行解释、延伸或讨论，语言自然简洁，避免空洞套话。',
+    'ttsVoice': 'zh-CN-XiaoxiaoNeural',
+    'ttsRate': '+0%',
+}
+
+TTS_VOICES = [
+    {'id': 'zh-CN-XiaoxiaoNeural', 'label': '晓晓（女声·温柔自然）'},
+    {'id': 'zh-CN-YunxiNeural', 'label': '云希（男声·清朗叙事）'},
+    {'id': 'zh-CN-YunjianNeural', 'label': '云健（男声·沉稳厚重）'},
+    {'id': 'zh-CN-XiaoyiNeural', 'label': '晓伊（女声·轻快亲切）'},
+    {'id': 'en-US-AriaNeural', 'label': 'Aria（英文·自然女声）'},
+    {'id': 'en-US-GuyNeural', 'label': 'Guy（英文·沉稳男声）'},
+]
+
+
+def _load_json(path, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _save_json(path, data):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _get_library():
+    return _load_json(LIBRARY_FILE, {'books': []})
+
+
+def _get_highlights():
+    return _load_json(HIGHLIGHTS_FILE, {'items': []})
+
+
+def _get_settings():
+    s = dict(DEFAULT_SETTINGS)
+    s.update(_load_json(SETTINGS_FILE, {}))
+    return s
+
+
+def _get_parsed(book_meta):
+    bid = book_meta['id']
+    if bid in _PARSED_CACHE:
+        _PARSED_CACHE.move_to_end(bid)
+        return _PARSED_CACHE[bid]
+    fp = os.path.join(BOOKS_DIR, book_meta['filename'])
+    parsed = parse_book(fp, bid, COVERS_DIR, default_title=book_meta.get('title', ''))
+    _cache_put_parsed(bid, parsed)
+    return parsed
+
+
+def _ensure_chapter_loaded(book_meta, book, cidx: int):
+    ch = book['chapters'][cidx]
+    if ch.get('lazy') and book_meta.get('format') == 'PDF':
+        fp = os.path.join(BOOKS_DIR, book_meta['filename'])
+        loaded = parse_pdf_chapter(fp, book_meta['id'], ch, body_size=book.get('bodySize', 11.0))
+        book['chapters'][cidx] = loaded
+        return loaded
+    return ch
+
+
+def _normalize_chat_url(base_url: str) -> str:
+    u = (base_url or '').strip().rstrip('/')
+    if not u:
+        raise ValueError('请先填写 AI Base URL')
+    if u.endswith('/chat/completions'):
+        return u
+    if re.search(r'/v\d+$', u):
+        return u + '/chat/completions'
+    return u + '/v1/chat/completions'
+
+
+def _export_markdown(book_id=None) -> str:
+    lib = {b['id']: b for b in _get_library().get('books', [])}
+    items = _get_highlights().get('items', [])
+    if book_id:
+        items = [x for x in items if x.get('bookId') == book_id]
+    if not items:
+        return '# 划线与批注\n\n（暂无记录）\n'
+
+    color_labels = {
+        'blue': '重点',
+        'red': '摘录',
+        'amber': '疑问',
+        'coral': '摘录',
+        'sage': '论点',
+    }
+    by_book = {}
+    for it in items:
+        by_book.setdefault(it['bookId'], []).append(it)
+
+    lines = ['# 阅读划线与批注', '']
+    for bid, group in by_book.items():
+        b = lib.get(bid, {})
+        btitle = b.get('title', '未知书籍')
+        bauthor = b.get('author', '')
+        lines.append(f'## 《{btitle}》' + (f' · {bauthor}' if bauthor else ''))
+        lines.append('')
+        group.sort(key=lambda x: (x.get('chapterIdx', 0), x.get('paraIdx', 0), x.get('createdAt', 0)))
+        last_ch = None
+        for it in group:
+            ch = it.get('chapterTitle') or f"第 {it.get('chapterIdx', 0) + 1} 节"
+            if ch != last_ch:
+                lines.append(f'### {ch}')
+                lines.append('')
+                last_ch = ch
+            lbl = color_labels.get(it.get('color', 'amber'), '重点')
+            quote = (it.get('quote') or '').strip()
+            note = (it.get('note') or '').strip()
+            lines.append(f'> **[{lbl}]** {quote}')
+            if note:
+                lines.append(f'>\n> *批注*：{note}')
+            lines.append('')
+    return '\n'.join(lines)
+
+
+async def _synthesize_tts(text: str, voice: str, rate: str, out_path: str):
+    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    await comm.save(out_path)
+
+
+def _render_pdf_page(book_meta, page_idx: int, scale: float = 1.6) -> str:
+    import pymupdf
+
+    bid = book_meta['id']
+    scale = max(0.8, min(3.0, float(scale)))
+    scale_tag = int(round(scale * 100))
+    book_cache = os.path.join(PDF_CACHE_DIR, bid)
+    os.makedirs(book_cache, exist_ok=True)
+    out_path = os.path.join(book_cache, f'p{page_idx}_s{scale_tag}.jpg')
+    if os.path.isfile(out_path):
+        return out_path
+
+    fp = os.path.join(BOOKS_DIR, book_meta['filename'])
+    with pymupdf.open(fp) as doc:
+        if page_idx < 0 or page_idx >= len(doc):
+            raise IndexError('页码超出范围')
+        pix = doc[page_idx].get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        tmp_path = out_path + f'.{uuid.uuid4().hex[:6]}.tmp'
+        pix.save(tmp_path, output='jpeg', jpg_quality=85)
+        os.replace(tmp_path, out_path)
+    return out_path
+
+
+def _pick_folder_dialog(initial_dir: str) -> str:
+    tmp_out = os.path.join(DATA_DIR, f'_pick_{uuid.uuid4().hex[:8]}.txt')
+    code = (
+        "import sys, tkinter as tk; from tkinter import filedialog; "
+        "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+        "p = filedialog.askdirectory(initialdir=sys.argv[1], title='选择灵光阅读数据目录'); "
+        "r.destroy(); "
+        "open(sys.argv[2], 'w', encoding='utf-8').write(p or '')"
+    )
+    init_d = initial_dir if os.path.isdir(initial_dir) else ROOT
+    try:
+        if getattr(sys, 'frozen', False):
+            cmd = [sys.executable, '--pick-dir', init_d, tmp_out]
+        else:
+            cmd = [sys.executable, '-c', code, init_d, tmp_out]
+        subprocess.run(cmd, timeout=180)
+        if os.path.isfile(tmp_out):
+            with open(tmp_out, 'r', encoding='utf-8') as f:
+                return f.read().strip()
+        return ''
+    finally:
+        if os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except Exception:
+                pass
+
+
+def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = False):
+    new_dir = os.path.abspath((new_dir or '').strip().strip('"'))
+    if not new_dir or not os.path.isabs(new_dir):
+        raise ValueError('请输入有效的绝对路径（例如 E:\\AuraReaderData）')
+    old_dir = os.path.abspath(DATA_DIR)
+    if os.path.normcase(new_dir) == os.path.normcase(old_dir):
+        return old_dir
+    if os.path.normcase(new_dir) == os.path.normcase(os.path.abspath(ROOT)):
+        raise ValueError('不能直接选择软件程序根目录，请在其下或其它盘新建专用文件夹')
+    try:
+        common = os.path.commonpath([os.path.normcase(old_dir), os.path.normcase(new_dir)])
+        if common == os.path.normcase(old_dir):
+            raise ValueError('新目录不能位于当前数据目录内部')
+        if common == os.path.normcase(new_dir):
+            raise ValueError('新目录不能是当前数据目录的上级目录')
+    except ValueError as e:
+        if '目录' in str(e):
+            raise
+
+    with _LOCK:
+        for sub in ('', 'books', 'covers', 'tts_cache', 'pdf_cache'):
+            os.makedirs(os.path.join(new_dir, sub) if sub else new_dir, exist_ok=True)
+
+        if migrate:
+            for fname in ('library.json', 'highlights.json', 'settings.json'):
+                src_f = os.path.join(old_dir, fname)
+                if os.path.isfile(src_f):
+                    shutil.copy2(src_f, os.path.join(new_dir, fname))
+            for sub in ('books', 'covers'):
+                src_sub = os.path.join(old_dir, sub)
+                dst_sub = os.path.join(new_dir, sub)
+                if os.path.isdir(src_sub):
+                    for item in os.listdir(src_sub):
+                        sp = os.path.join(src_sub, item)
+                        dp = os.path.join(dst_sub, item)
+                        if os.path.isfile(sp):
+                            shutil.copy2(sp, dp)
+
+        _save_json(STORAGE_CONFIG_FILE, {'dataDir': new_dir})
+        _apply_data_dir(new_dir)
+        _PARSED_CACHE.clear()
+
+        if migrate and cleanup_old:
+            for fname in ('library.json', 'highlights.json', 'settings.json'):
+                old_f = os.path.join(old_dir, fname)
+                if os.path.isfile(old_f):
+                    try:
+                        os.remove(old_f)
+                    except Exception:
+                        pass
+            for sub in ('books', 'covers', 'tts_cache', 'pdf_cache'):
+                old_sub = os.path.join(old_dir, sub)
+                if os.path.isdir(old_sub):
+                    shutil.rmtree(old_sub, ignore_errors=True)
+    return DATA_DIR
+
+
+def _dir_size_bytes(path: str) -> int:
+    total = 0
+    if not os.path.isdir(path):
+        return 0
+    for root, _, files in os.walk(path):
+        for fn in files:
+            try:
+                total += os.path.getsize(os.path.join(root, fn))
+            except OSError:
+                pass
+    return total
+
+
+def _clear_caches() -> int:
+    with _LOCK:
+        freed = _dir_size_bytes(PDF_CACHE_DIR) + _dir_size_bytes(TTS_CACHE_DIR)
+        for d in (PDF_CACHE_DIR, TTS_CACHE_DIR):
+            if os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+            os.makedirs(d, exist_ok=True)
+    return freed
+
+
+def _import_book_file(src_path: str, original_name: str):
+    ext = os.path.splitext(original_name)[1].lower()
+    if ext not in ('.epub', '.txt', '.md', '.markdown', '.pdf'):
+        raise ValueError(f'暂不支持的文件格式：{ext}（当前支持 EPUB / TXT / MD / PDF）')
+
+    bid = uuid.uuid4().hex[:12]
+    dest_name = f'{bid}{ext}'
+    dest_path = os.path.join(BOOKS_DIR, dest_name)
+    shutil.copy2(src_path, dest_path)
+
+    try:
+        orig_stem = os.path.splitext(original_name)[0].strip()
+        parsed = parse_book(dest_path, bid, COVERS_DIR, default_title=orig_stem)
+    except Exception:
+        if os.path.exists(dest_path):
+            os.remove(dest_path)
+        raise
+
+    meta = {
+        'id': bid,
+        'title': parsed['title'] or os.path.splitext(original_name)[0],
+        'author': parsed['author'] or '未知作者',
+        'format': parsed['format'],
+        'filename': dest_name,
+        'cover': parsed['cover'],
+        'chapterCount': len(parsed['chapters']),
+        'totalChars': sum(c['charCount'] for c in parsed['chapters']),
+        'status': 'unread',
+        'tags': [],
+        'progress': {'chapterIdx': 0, 'paraIdx': 0, 'scrollTop': 0, 'percent': 0},
+        'addedAt': int(time.time() * 1000),
+        'lastReadAt': int(time.time() * 1000),
+    }
+    if parsed.get('pageCount'):
+        meta['pageCount'] = parsed['pageCount']
+    _cache_put_parsed(bid, parsed)
+    with _LOCK:
+        lib = _get_library()
+        lib['books'].insert(0, meta)
+        _save_json(LIBRARY_FILE, lib)
+    return meta
+
+
+class ReaderHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass  # keep console quiet
+
+    def _send_json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_text(self, text, content_type='text/plain; charset=utf-8', status=200, filename=None):
+        body = text.encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        if filename:
+            encoded = urllib.parse.quote(filename)
+            self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{encoded}")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_file(self, fp, cache_seconds=0):
+        if not os.path.isfile(fp):
+            self._send_json({'error': 'File not found'}, 404)
+            return
+        ctype, _ = mimetypes.guess_type(fp)
+        ctype = ctype or 'application/octet-stream'
+        if ctype.startswith('text/') and 'charset=' not in ctype:
+            ctype += '; charset=utf-8'
+        with open(fp, 'rb') as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        if cache_seconds > 0:
+            self.send_header('Cache-Control', f'public, max-age={cache_seconds}')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json(self):
+        length = int(self.headers.get('Content-Length', 0))
+        if length <= 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode('utf-8'))
+
+    def _send_embedded_static(self, name: str) -> bool:
+        if not getattr(sys, 'frozen', False):
+            return False
+        try:
+            import _embedded_assets
+            blob = _embedded_assets.ASSETS.get(name)
+            if not blob:
+                return False
+            data = zlib.decompress(blob)
+            ctype, _ = mimetypes.guess_type(name)
+            ctype = ctype or 'application/octet-stream'
+            if ctype.startswith('text/') and 'charset=' not in ctype:
+                ctype += '; charset=utf-8'
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+        except Exception:
+            return False
+
+    def do_GET(self):
+        parsed_url = urllib.parse.urlparse(self.path)
+        p = parsed_url.path
+        qs = urllib.parse.parse_qs(parsed_url.query)
+
+        if p in ('/', '/index.html'):
+            if self._send_embedded_static('index.html'):
+                return
+            return self._send_file(os.path.join(STATIC_DIR, 'index.html'))
+        if p.startswith('/static/'):
+            rel = os.path.basename(p)
+            if self._send_embedded_static(rel):
+                return
+            return self._send_file(os.path.join(STATIC_DIR, rel))
+        if p.startswith('/covers/'):
+            rel = os.path.basename(p)
+            return self._send_file(os.path.join(COVERS_DIR, rel))
+        if p.startswith('/tts_cache/'):
+            rel = os.path.basename(p)
+            return self._send_file(os.path.join(TTS_CACHE_DIR, rel))
+
+        if p == '/api/library':
+            return self._send_json({'books': _get_library().get('books', [])})
+
+        if p == '/api/settings':
+            s = _get_settings()
+            return self._send_json({'settings': s, 'voices': TTS_VOICES})
+
+        if p == '/api/storage':
+            cache_bytes = _dir_size_bytes(PDF_CACHE_DIR) + _dir_size_bytes(TTS_CACHE_DIR)
+            return self._send_json({'dataDir': DATA_DIR, 'defaultDataDir': DEFAULT_DATA_DIR, 'cacheBytes': cache_bytes})
+
+        if p == '/api/highlights':
+            book_id = qs.get('book_id', [None])[0]
+            items = _get_highlights().get('items', [])
+            if book_id:
+                items = [x for x in items if x.get('bookId') == book_id]
+            return self._send_json({'items': items})
+
+        if p == '/api/highlights/export':
+            book_id = qs.get('book_id', [None])[0]
+            md = _export_markdown(book_id)
+            return self._send_text(md, 'text/markdown; charset=utf-8', filename='reading-notes.md')
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)$', p)
+        if m:
+            bid = m.group(1)
+            lib = _get_library().get('books', [])
+            meta = next((b for b in lib if b['id'] == bid), None)
+            if not meta:
+                return self._send_json({'error': '书籍不存在'}, 404)
+            try:
+                book = _get_parsed(meta)
+                toc = []
+                for c in book['chapters']:
+                    item = {'idx': c['idx'], 'title': c['title'], 'charCount': c['charCount']}
+                    if 'pageStart' in c:
+                        item['pageStart'] = c['pageStart']
+                        item['pageEnd'] = c['pageEnd']
+                    toc.append(item)
+                return self._send_json({'book': meta, 'toc': toc})
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 500)
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_page/(\d+)$', p)
+        if m:
+            bid, pidx = m.group(1), int(m.group(2))
+            lib = _get_library().get('books', [])
+            meta = next((b for b in lib if b['id'] == bid), None)
+            if not meta or meta.get('format') != 'PDF':
+                return self._send_json({'error': 'PDF 书籍不存在'}, 404)
+            try:
+                scale = float(qs.get('scale', ['1.6'])[0])
+            except ValueError:
+                scale = 1.6
+            try:
+                img_path = _render_pdf_page(meta, pidx, scale=scale)
+                return self._send_file(img_path, cache_seconds=86400)
+            except IndexError as e:
+                return self._send_json({'error': str(e)}, 404)
+            except Exception as e:
+                return self._send_json({'error': f'PDF 页面渲染失败：{e}'}, 500)
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/search$', p)
+        if m:
+            bid = m.group(1)
+            q = (qs.get('q', [''])[0] or '').strip()
+            if not q:
+                return self._send_json({'items': []})
+            lib = _get_library().get('books', [])
+            meta = next((b for b in lib if b['id'] == bid), None)
+            if not meta:
+                return self._send_json({'error': '书籍不存在'}, 404)
+            try:
+                book = _get_parsed(meta)
+                ql = q.lower()
+                results = []
+                pdf_doc = None
+                if meta.get('format') == 'PDF':
+                    import pymupdf
+                    pdf_doc = pymupdf.open(os.path.join(BOOKS_DIR, meta['filename']))
+                try:
+                    for ch_idx, ch in enumerate(book['chapters']):
+                        if ch.get('lazy') and pdf_doc is not None:
+                            p_st = int(ch.get('pageStart', 0))
+                            p_ed = int(ch.get('pageEnd', p_st))
+                            found_in_ch = False
+                            for pno in range(p_st, min(len(pdf_doc), p_ed + 1)):
+                                if ql in pdf_doc[pno].get_text('text').lower():
+                                    found_in_ch = True
+                                    break
+                            if not found_in_ch:
+                                continue
+                            ch = _ensure_chapter_loaded(meta, book, ch_idx)
+                        for para in ch.get('paras', []):
+                            txt = para.get('text', '')
+                            pos = txt.lower().find(ql)
+                            if pos == -1:
+                                continue
+                            start = max(0, pos - 22)
+                            end = min(len(txt), pos + len(q) + 38)
+                            snippet = ('…' if start > 0 else '') + txt[start:end] + ('…' if end < len(txt) else '')
+                            results.append({
+                                'chapterIdx': ch['idx'],
+                                'chapterTitle': ch['title'],
+                                'paraIdx': para['idx'],
+                                'snippet': snippet,
+                            })
+                            if len(results) >= 50:
+                                break
+                        if len(results) >= 50:
+                            break
+                finally:
+                    if pdf_doc is not None:
+                        pdf_doc.close()
+                return self._send_json({'items': results})
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 500)
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/chapter/(\d+)$', p)
+        if m:
+            bid, cidx = m.group(1), int(m.group(2))
+            lib = _get_library().get('books', [])
+            meta = next((b for b in lib if b['id'] == bid), None)
+            if not meta:
+                return self._send_json({'error': '书籍不存在'}, 404)
+            try:
+                book = _get_parsed(meta)
+                if cidx < 0 or cidx >= len(book['chapters']):
+                    return self._send_json({'error': '章节索引越界'}, 404)
+                ch = _ensure_chapter_loaded(meta, book, cidx)
+                return self._send_json({'chapter': ch})
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 500)
+
+        return self._send_json({'error': 'Not found'}, 404)
+
+    def do_POST(self):
+        parsed_url = urllib.parse.urlparse(self.path)
+        p = parsed_url.path
+
+        if p == '/api/books/upload':
+            try:
+                raw_name = urllib.parse.unquote(self.headers.get('X-File-Name', 'book.txt'))
+                length = int(self.headers.get('Content-Length', 0))
+                if length <= 0:
+                    return self._send_json({'error': '文件内容为空'}, 400)
+                if length > 300 * 1024 * 1024:
+                    return self._send_json({'error': '文件超过 300MB 限制'}, 400)
+                tmp_path = os.path.join(DATA_DIR, f'upload_{uuid.uuid4().hex[:8]}{os.path.splitext(raw_name)[1]}')
+                remaining = length
+                with open(tmp_path, 'wb') as f:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remaining -= len(chunk)
+                if remaining > 0:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                    return self._send_json({'error': '上传中断，请重试'}, 400)
+                try:
+                    meta = _import_book_file(tmp_path, raw_name)
+                finally:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                return self._send_json({'book': meta}, 201)
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 400)
+
+        if p == '/api/books/import_path':
+            try:
+                body = self._read_json()
+                fp = (body.get('path') or '').strip().strip('"')
+                if not fp or not os.path.isfile(fp):
+                    return self._send_json({'error': f'找不到文件：{fp}'}, 400)
+                meta = _import_book_file(fp, os.path.basename(fp))
+                return self._send_json({'book': meta}, 201)
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 400)
+
+        if p == '/api/highlights':
+            body = self._read_json()
+            quote = (body.get('quote') or '').strip()
+            if not body.get('bookId') or not quote:
+                return self._send_json({'error': '缺少 bookId 或原文 quote'}, 400)
+            item = {
+                'id': uuid.uuid4().hex[:12],
+                'bookId': body['bookId'],
+                'chapterIdx': int(body.get('chapterIdx', 0)),
+                'chapterTitle': body.get('chapterTitle', ''),
+                'paraIdx': int(body.get('paraIdx', 0)),
+                'startOffset': int(body.get('startOffset', 0)),
+                'endOffset': int(body.get('endOffset', len(quote))),
+                'quote': quote,
+                'color': body.get('color', 'blue') if body.get('color') in ('amber', 'sage', 'blue', 'red', 'coral') else 'blue',
+                'note': (body.get('note') or '').strip(),
+                'createdAt': int(time.time() * 1000),
+            }
+            with _LOCK:
+                hl = _get_highlights()
+                hl['items'].append(item)
+                _save_json(HIGHLIGHTS_FILE, hl)
+            return self._send_json({'item': item}, 201)
+
+        if p == '/api/storage/pick':
+            try:
+                chosen = _pick_folder_dialog(DATA_DIR)
+                return self._send_json({'path': chosen})
+            except Exception as e:
+                return self._send_json({'error': f'无法打开文件夹选择框：{e}'}, 500)
+
+        if p == '/api/storage/clear_cache':
+            try:
+                freed = _clear_caches()
+                return self._send_json({'ok': True, 'freedBytes': freed, 'cacheBytes': 0})
+            except Exception as e:
+                return self._send_json({'error': f'清理缓存失败：{e}'}, 500)
+
+        if p == '/api/storage':
+            try:
+                body = self._read_json()
+                new_dir = body.get('dataDir') or ''
+                migrate = bool(body.get('migrate', True))
+                cleanup_old = bool(body.get('cleanupOld', False))
+                final_dir = _switch_data_dir(new_dir, migrate=migrate, cleanup_old=cleanup_old)
+                return self._send_json({'dataDir': final_dir, 'defaultDataDir': DEFAULT_DATA_DIR})
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 400)
+
+        if p == '/api/settings':
+            body = self._read_json()
+            with _LOCK:
+                cur = _get_settings()
+                for k in DEFAULT_SETTINGS:
+                    if k in body:
+                        cur[k] = body[k]
+                _save_json(SETTINGS_FILE, cur)
+            return self._send_json({'settings': cur})
+
+        if p == '/api/ai/chat':
+            try:
+                body = self._read_json()
+                s = _get_settings()
+                api_key = (body.get('apiKey') or s.get('aiApiKey') or '').strip()
+                base_url = (body.get('baseUrl') or s.get('aiBaseUrl') or '').strip()
+                model = (body.get('model') or s.get('aiModel') or '').strip()
+                if not base_url or not model:
+                    return self._send_json({'error': '请先在 AI 设置中填写 Base URL 和 Model'}, 400)
+                messages = body.get('messages') or []
+                if not messages:
+                    return self._send_json({'error': '消息不能为空'}, 400)
+
+                endpoint = _normalize_chat_url(base_url)
+                payload = json.dumps({'model': model, 'messages': messages, 'temperature': 0.6}).encode('utf-8')
+                headers = {'Content-Type': 'application/json', 'User-Agent': 'AuraReader/1.0'}
+                if api_key:
+                    headers['Authorization'] = f'Bearer {api_key}'
+                req = urllib.request.Request(endpoint, data=payload, headers=headers, method='POST')
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    res_data = json.loads(resp.read().decode('utf-8'))
+                reply = res_data['choices'][0]['message']['content']
+                return self._send_json({'reply': reply})
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode('utf-8', errors='replace')[:400]
+                return self._send_json({'error': f'AI 接口报错 HTTP {e.code}: {detail}'}, 502)
+            except Exception as e:
+                return self._send_json({'error': f'AI 请求失败：{e}'}, 502)
+
+        if p == '/api/ai/translate':
+            try:
+                body = self._read_json()
+                text = (body.get('text') or '').strip()
+                if not text:
+                    return self._send_json({'error': '翻译文本为空'}, 400)
+                s = _get_settings()
+                api_key = (s.get('aiApiKey') or '').strip()
+                base_url = (s.get('aiBaseUrl') or '').strip()
+                model = (s.get('aiModel') or '').strip()
+                if not base_url or not model:
+                    return self._send_json({'error': '请先在 AI 聊书的「接口设置」中填写 Base URL 和 Model'}, 400)
+
+                is_word = (
+                    len(text) <= 32
+                    and len(text.split()) <= 3
+                    and not re.search(r'[.!?。！？；;:\n]', text)
+                )
+                sys_prompt = (
+                    '你是精准简明的词典助手。直接给出该词或短语的音标（如有）、词性与最核心的中文释义（不超过3条），简洁清晰，不要寒暄或多余解释。'
+                    if is_word else
+                    '你是精准优雅的学术与文学翻译助手。将用户输入准确、自然、流畅地翻译为简体中文。直接输出译文，不要加任何前缀、引号或解释。'
+                )
+
+                endpoint = _normalize_chat_url(base_url)
+                payload = json.dumps({
+                    'model': model,
+                    'messages': [
+                        {'role': 'system', 'content': sys_prompt},
+                        {'role': 'user', 'content': text},
+                    ],
+                    'temperature': 0.2,
+                    'stream': True,
+                }).encode('utf-8')
+                headers = {'Content-Type': 'application/json', 'User-Agent': 'AuraReader/1.0'}
+                if api_key:
+                    headers['Authorization'] = f'Bearer {api_key}'
+
+                req = urllib.request.Request(endpoint, data=payload, headers=headers, method='POST')
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+                self.send_header('Cache-Control', 'no-cache')
+                self.end_headers()
+
+                def emit(obj):
+                    chunk = f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode('utf-8')
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        ctype = (resp.headers.get('Content-Type') or '').lower()
+                        if 'application/json' in ctype:
+                            raw = json.loads(resp.read().decode('utf-8'))
+                            content = raw.get('choices', [{}])[0].get('message', {}).get('content', '')
+                            if content:
+                                emit({'delta': content})
+                        else:
+                            for raw_line in resp:
+                                line = raw_line.decode('utf-8', errors='replace').strip()
+                                if not line or not line.startswith('data:'):
+                                    continue
+                                data_str = line[5:].strip()
+                                if data_str == '[DONE]':
+                                    break
+                                try:
+                                    evt = json.loads(data_str)
+                                    delta = evt.get('choices', [{}])[0].get('delta', {}).get('content')
+                                    if delta:
+                                        emit({'delta': delta})
+                                except Exception:
+                                    continue
+                    emit({'done': True})
+                except urllib.error.HTTPError as e:
+                    detail = e.read().decode('utf-8', errors='replace')[:300]
+                    emit({'error': f'翻译接口报错 HTTP {e.code}: {detail}'})
+                except Exception as e:
+                    emit({'error': f'翻译失败：{e}'})
+                return
+            except Exception as e:
+                return self._send_json({'error': f'翻译请求失败：{e}'}, 500)
+
+        if p == '/api/tts':
+            try:
+                body = self._read_json()
+                text = (body.get('text') or '').strip()
+                if not text:
+                    return self._send_json({'error': '朗读文本为空'}, 400)
+                s = _get_settings()
+                voice = body.get('voice') or s.get('ttsVoice') or 'zh-CN-XiaoxiaoNeural'
+                rate = body.get('rate') or s.get('ttsRate') or '+0%'
+                key = hashlib.sha256(f'{voice}|{rate}|{text}'.encode('utf-8')).hexdigest()[:20]
+                fname = f'{key}.mp3'
+                out_path = os.path.join(TTS_CACHE_DIR, fname)
+                if not os.path.exists(out_path):
+                    asyncio.run(_synthesize_tts(text, voice, rate, out_path))
+                return self._send_json({'url': f'/tts_cache/{fname}'})
+            except Exception as e:
+                return self._send_json({'error': f'Edge TTS 合成失败：{e}'}, 502)
+
+        return self._send_json({'error': 'Not found'}, 404)
+
+    def do_PATCH(self):
+        p = urllib.parse.urlparse(self.path).path
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)$', p)
+        if m:
+            bid = m.group(1)
+            body = self._read_json()
+            with _LOCK:
+                lib = _get_library()
+                meta = next((b for b in lib['books'] if b['id'] == bid), None)
+                if not meta:
+                    return self._send_json({'error': '书籍不存在'}, 404)
+                for k in ('title', 'author', 'status', 'tags', 'progress', 'lastReadAt'):
+                    if k in body:
+                        meta[k] = body[k]
+                _save_json(LIBRARY_FILE, lib)
+            return self._send_json({'book': meta})
+
+        m = re.match(r'^/api/highlights/([a-zA-Z0-9_-]+)$', p)
+        if m:
+            hid = m.group(1)
+            body = self._read_json()
+            with _LOCK:
+                hl = _get_highlights()
+                item = next((x for x in hl['items'] if x['id'] == hid), None)
+                if not item:
+                    return self._send_json({'error': '划线记录不存在'}, 404)
+                if 'note' in body:
+                    item['note'] = (body['note'] or '').strip()
+                if 'color' in body and body['color'] in ('amber', 'sage', 'blue', 'red', 'coral'):
+                    item['color'] = body['color']
+                _save_json(HIGHLIGHTS_FILE, hl)
+            return self._send_json({'item': item})
+
+        return self._send_json({'error': 'Not found'}, 404)
+
+    def do_DELETE(self):
+        p = urllib.parse.urlparse(self.path).path
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)$', p)
+        if m:
+            bid = m.group(1)
+            with _LOCK:
+                lib = _get_library()
+                meta = next((b for b in lib['books'] if b['id'] == bid), None)
+                if not meta:
+                    return self._send_json({'error': '书籍不存在'}, 404)
+                lib['books'] = [b for b in lib['books'] if b['id'] != bid]
+                _save_json(LIBRARY_FILE, lib)
+
+                # Remove highlights for this book
+                hl = _get_highlights()
+                hl['items'] = [x for x in hl['items'] if x.get('bookId') != bid]
+                _save_json(HIGHLIGHTS_FILE, hl)
+
+            # Remove files
+            _PARSED_CACHE.pop(bid, None)
+            fp = os.path.join(BOOKS_DIR, meta['filename'])
+            if os.path.exists(fp):
+                os.remove(fp)
+            if meta.get('cover'):
+                cp = os.path.join(COVERS_DIR, meta['cover'])
+                if os.path.exists(cp):
+                    os.remove(cp)
+            pdf_cache = os.path.join(PDF_CACHE_DIR, bid)
+            if os.path.isdir(pdf_cache):
+                shutil.rmtree(pdf_cache, ignore_errors=True)
+            return self._send_json({'ok': True})
+
+        m = re.match(r'^/api/highlights/([a-zA-Z0-9_-]+)$', p)
+        if m:
+            hid = m.group(1)
+            with _LOCK:
+                hl = _get_highlights()
+                before = len(hl['items'])
+                hl['items'] = [x for x in hl['items'] if x['id'] != hid]
+                _save_json(HIGHLIGHTS_FILE, hl)
+            if len(hl['items']) == before:
+                return self._send_json({'error': '划线记录不存在'}, 404)
+            return self._send_json({'ok': True})
+
+        return self._send_json({'error': 'Not found'}, 404)
+
+
+def main():
+    port = int(os.environ.get('QINGYE_PORT', '17865'))
+    server = ThreadingHTTPServer(('127.0.0.1', port), ReaderHandler)
+    print(f'AuraReader running at http://127.0.0.1:{port}', flush=True)
+    server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()
