@@ -55,8 +55,8 @@
 需要 Python 3.10+：
 
 ```bash
-git clone https://github.com/QingHong258/AuraReader.git
-cd AuraReader
+git clone https://github.com/QingHong258/aura-reader.git
+cd aura-reader
 pip install -r requirements.txt
 python launcher.py
 ```
