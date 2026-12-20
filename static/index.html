@@ -17,8 +17,8 @@
     --accent: #8b5638;
     --accent-ink: #fffaf3;
     --accent-soft: rgba(139, 86, 56, 0.12);
-    --hl-amber: rgba(255, 232, 86, 0.54);
-    --hl-amber-dot: #f5cc1b;
+    --hl-amber: rgba(255, 206, 56, 0.48);
+    --hl-amber-dot: #f2b40a;
     --hl-sage: rgba(110, 198, 142, 0.36);
     --hl-sage-dot: #42a669;
     --hl-blue: rgba(98, 174, 248, 0.34);
@@ -42,8 +42,8 @@
     --accent: #2c6d4e;
     --accent-ink: #f4fbf6;
     --accent-soft: rgba(44, 109, 78, 0.12);
-    --hl-amber: rgba(255, 236, 92, 0.58);
-    --hl-amber-dot: #edc214;
+    --hl-amber: rgba(255, 210, 62, 0.52);
+    --hl-amber-dot: #eab00a;
     --hl-sage: rgba(84, 186, 126, 0.34);
     --hl-sage-dot: #2d965c;
     --hl-blue: rgba(92, 172, 248, 0.36);
@@ -67,8 +67,8 @@
     --accent: #7cb498;
     --accent-ink: #111614;
     --accent-soft: rgba(124, 180, 152, 0.16);
-    --hl-amber: rgba(242, 204, 68, 0.30);
-    --hl-amber-dot: #f2cc44;
+    --hl-amber: rgba(244, 194, 46, 0.30);
+    --hl-amber-dot: #f0b818;
     --hl-sage: rgba(102, 188, 134, 0.28);
     --hl-sage-dot: #66bc86;
     --hl-blue: rgba(96, 174, 248, 0.30);
@@ -292,6 +292,7 @@
   .book-tab-add:hover { background: var(--accent-soft); color: var(--accent); }
 
   .reader-main { flex: 1; display: flex; overflow: hidden; position: relative; }
+  .reader-stage { flex: 1; min-width: 0; display: flex; position: relative; overflow: hidden; }
   .reader-scroll { flex: 1; overflow-y: auto; scroll-behavior: smooth; padding: 40px 28px 130px; }
   .reader-paper {
     margin: 0 auto; background: var(--bg-elev);
@@ -626,17 +627,84 @@
     padding: 24px 28px 40px;
     max-width: calc(var(--pdf-zoom, 1) * 860px) !important;
   }
-  .pdf-orig-bar {
-    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
-    margin-bottom: 12px; padding: 8px 12px; border-radius: 10px;
-    background: var(--bg); border: 1px solid var(--line); font-size: 12px; color: var(--ink-2);
+  /* Floating Vertical PDF Annotation Dock */
+  .pdf-dock {
+    position: absolute; right: 18px; top: 44%; transform: translateY(-50%); z-index: 40;
+    display: none; flex-direction: column; align-items: center; gap: 6px;
+    padding: 10px 8px; border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--line); box-shadow: var(--shadow);
   }
+  .pdf-dock.open { display: flex; }
+  .pdf-dock.collapsed .dock-expandable { display: none; }
+  .dock-btn {
+    width: 38px; height: 38px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--ink-2); background: transparent;
+    transition: background .15s, color .15s, transform .1s;
+    text-decoration: none;
+  }
+  .dock-btn:hover { background: var(--bg-soft); color: var(--ink); }
+  .dock-btn:active { transform: scale(0.94); }
+  .dock-btn.active { background: var(--accent); color: var(--accent-ink); }
+  .dock-btn svg { width: 19px; height: 19px; display: block; }
+  .dock-sep { width: 24px; height: 1px; background: var(--line); margin: 3px 0; }
+  .dock-colors { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 3px 0; }
+  .ink-dot {
+    width: 20px; height: 20px; border-radius: 50%; cursor: pointer;
+    border: 2px solid transparent; transition: transform .12s;
+  }
+  .ink-dot:hover { transform: scale(1.18); }
+  .ink-dot.active { border-color: var(--ink); transform: scale(1.14); }
+  .dock-zoom-val {
+    font-size: 11px; font-weight: 600; color: var(--ink-3);
+    font-variant-numeric: tabular-nums; user-select: none; line-height: 1;
+    cursor: pointer; padding: 3px 2px; border-radius: 4px;
+  }
+  .dock-zoom-val:hover { color: var(--ink); background: var(--bg-soft); }
   .pdf-orig-list { display: flex; flex-direction: column; gap: 10px; align-items: center; }
   .pdf-orig-card {
     position: relative; width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 10px;
     overflow: hidden; box-shadow: var(--paper-shadow);
   }
   .pdf-orig-img { width: 100%; height: auto; display: block; -webkit-user-drag: none; user-select: none; }
+  .pdf-ink-canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3;
+    pointer-events: none; touch-action: none;
+  }
+  .pdf-orig-card.tool-pen .pdf-ink-canvas { pointer-events: auto; cursor: crosshair; }
+  .pdf-orig-card.tool-eraser .pdf-ink-canvas { pointer-events: auto; cursor: cell; }
+  .pdf-text-layer {
+    position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  }
+  .pdf-orig-card.tool-text .pdf-text-layer { pointer-events: auto; cursor: text; }
+  .pdf-free-text {
+    position: absolute; pointer-events: auto; max-width: 46%; min-width: 40px;
+    padding: 3px 22px 3px 7px; border-radius: 6px;
+    background: rgba(255, 253, 245, 0.88); border: 1px dashed rgba(120, 110, 95, 0.45);
+    font-size: 14px; font-weight: 600; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
+    cursor: move; user-select: none; box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+  }
+  .pdf-free-text:hover { border-style: solid; border-color: var(--accent); }
+  .pdf-free-text .ft-del {
+    position: absolute; top: 2px; right: 3px; width: 16px; height: 16px; border-radius: 4px;
+    font-size: 10px; color: #777; display: none; align-items: center; justify-content: center;
+    background: rgba(255,255,255,0.9);
+  }
+  .pdf-free-text:hover .ft-del { display: inline-flex; }
+  .pdf-free-text .ft-del:hover { background: #d93f52; color: #fff; }
+  .pdf-free-editor {
+    position: absolute; z-index: 12; pointer-events: auto; min-width: 150px; max-width: 46%;
+    padding: 4px 8px; border-radius: 7px; font-size: 14px; font-weight: 600; line-height: 1.45;
+    background: #fffdf8; border: 2px solid var(--accent); outline: none;
+    box-shadow: var(--shadow); resize: both;
+  }
+  .link-btn {
+    color: var(--ink-3); text-decoration: underline; text-underline-offset: 3px;
+    font-size: 12px; padding: 0 2px;
+  }
+  .link-btn:hover { color: var(--accent); }
 
   @media (max-width: 900px) {
     .reader-paper { padding: 32px 24px 48px; }
@@ -690,7 +758,7 @@
     </div>
   </main>
   <footer class="lib-footer">
-    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027
+    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.1</span> · <button class="link-btn" id="btn-check-update">检查更新</button>
   </footer>
 </section>
 
@@ -728,16 +796,19 @@
       <div class="toc-body" id="toc-body"></div>
     </aside>
 
-    <div class="reader-scroll" id="reader-scroll">
-      <article class="reader-paper font-serif" id="reader-paper">
-        <h1 class="reader-ch-title" id="reader-ch-title"></h1>
-        <div class="reader-content" id="reader-content"></div>
-        <div class="ch-nav">
-          <button class="btn" id="btn-prev-ch">← 上一章</button>
-          <span id="ch-indicator" style="font-size:12px; color:var(--ink-3); align-self:center;"></span>
-          <button class="btn" id="btn-next-ch">下一章 →</button>
-        </div>
-      </article>
+    <div class="reader-stage">
+      <div class="reader-scroll" id="reader-scroll">
+        <article class="reader-paper font-serif" id="reader-paper">
+          <h1 class="reader-ch-title" id="reader-ch-title"></h1>
+          <div class="reader-content" id="reader-content"></div>
+          <div class="ch-nav">
+            <button class="btn" id="btn-prev-ch">← 上一章</button>
+            <span id="ch-indicator" style="font-size:12px; color:var(--ink-3); align-self:center;"></span>
+            <button class="btn" id="btn-next-ch">下一章 →</button>
+          </div>
+        </article>
+      </div>
+      <div class="pdf-dock" id="pdf-dock"></div>
     </div>
 
     <aside class="side-drawer" id="side-drawer">
@@ -916,6 +987,13 @@ const state = {
   drawerTab: null,
   pdfViewMode: 'reflow', // 'reflow' | 'original'
   pdfZoom: 1,
+  pdfInk: { pages: {} }, // { [pageIdx]: { strokes: [], texts: [] } }
+  pdfInkTool: 'view',    // 'view' | 'pen' | 'eraser' | 'text'
+  pdfInkColor: '#e0455a',
+  pdfInkWidth: 0.0041,
+  pdfDockCollapsed: false,
+  pdfInkUndo: [],        // stack of { pageIdx, kind: 'stroke'|'text', item }
+  pdfInkRedo: [],        // stack of undone items for redo
   pendingSel: null,    // { paraIdx, startOffset, endOffset, quote }
   editingHlId: null,
   modalColor: 'blue',
@@ -1249,6 +1327,27 @@ async function openBook(bookId, jump = null) {
   const hlData = await api(`/api/highlights?book_id=${encodeURIComponent(bookId)}`);
   if (seq !== _openBookSeq) return;
   state.highlights = hlData.items || [];
+  flushPdfInkSave();
+  state.pdfInk = { pages: {} };
+  state.pdfInkTool = 'view';
+  state.pdfInkUndo = [];
+  state.pdfInkRedo = [];
+  if (state.currentBook.format === 'PDF') {
+    api(`/api/books/${encodeURIComponent(bookId)}/pdf_ink`)
+      .then((d) => {
+        if (state.currentBook?.id === bookId) {
+          state.pdfInk = d && d.pages ? d : { pages: {} };
+          if (state.pdfViewMode === 'original') renderAllPdfInkLayers();
+        }
+      })
+      .catch(() => {});
+  }
+
+  let savedPdfMode = '';
+  try { savedPdfMode = localStorage.getItem('aura_pdf_mode_' + bookId) || ''; } catch {}
+  const initPdfMode = state.currentBook.format === 'PDF'
+    ? (savedPdfMode || data.defaultViewMode || 'reflow')
+    : 'reflow';
 
   let existingTab = state.openTabs.find((t) => t.id === bookId);
   if (!existingTab) {
@@ -1261,7 +1360,7 @@ async function openBook(bookId, jump = null) {
       title: state.currentBook.title,
       chapterIdx: state.currentBook.progress?.chapterIdx || 0,
       scrollTop: state.currentBook.progress?.scrollTop || 0,
-      pdfViewMode: 'reflow',
+      pdfViewMode: initPdfMode,
     };
     state.openTabs.push(existingTab);
   } else {
@@ -1271,7 +1370,7 @@ async function openBook(bookId, jump = null) {
   $('library-view').style.display = 'none';
   $('reader-view').style.display = 'flex';
   $('reader-book-title').textContent = state.currentBook.title;
-  state.pdfViewMode = jump?.pdfViewMode || existingTab.pdfViewMode || 'reflow';
+  state.pdfViewMode = jump?.pdfViewMode || existingTab.pdfViewMode || initPdfMode;
   syncPdfModeBtn();
   syncTocDrawer();
   renderBookTabs();
@@ -1302,6 +1401,85 @@ function syncPdfModeBtn() {
   btn.classList.toggle('active', orig);
 }
 
+function renderPdfDock() {
+  const dock = $('pdf-dock');
+  if (!dock) return;
+  const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original' && typeof state.chapter?.pageStart === 'number';
+  dock.classList.toggle('open', isPdfOrig);
+  dock.classList.toggle('collapsed', !!state.pdfDockCollapsed);
+  if (!isPdfOrig) { dock.innerHTML = ''; return; }
+
+  const inkColors = [
+    { hex: '#388be3', name: '晴蓝' },
+    { hex: '#e0455a', name: '玫红' },
+    { hex: '#f2b00c', name: '金黄' },
+    { hex: '#22262a', name: '墨黑' },
+  ];
+  dock.innerHTML = `
+    <button class="dock-btn" id="btn-dock-fold" title="${state.pdfDockCollapsed ? '展开批注工具栏' : '收起批注工具栏'}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        ${state.pdfDockCollapsed
+          ? '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'
+          : '<polyline points="9 18 15 12 9 6"/>'}
+      </svg>
+    </button>
+    <div class="dock-sep dock-expandable"></div>
+    <button class="dock-btn dock-expandable ${state.pdfInkTool === 'view' ? 'active' : ''}" data-ink-tool="view" title="浏览模式">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 3l14 9-6.5 1.6L10 20 5 3z"/>
+      </svg>
+    </button>
+    <button class="dock-btn dock-expandable ${state.pdfInkTool === 'pen' ? 'active' : ''}" data-ink-tool="pen" title="自由画笔">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+      </svg>
+    </button>
+    <button class="dock-btn dock-expandable ${state.pdfInkTool === 'eraser' ? 'active' : ''}" data-ink-tool="eraser" title="橡皮擦（划过整笔擦除）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>
+      </svg>
+    </button>
+    <button class="dock-btn dock-expandable ${state.pdfInkTool === 'text' ? 'active' : ''}" data-ink-tool="text" title="自由文本批注">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/>
+      </svg>
+    </button>
+    <div class="dock-sep dock-expandable"></div>
+    <div class="dock-colors dock-expandable">
+      ${inkColors.map((c) => `<span class="ink-dot ${state.pdfInkColor === c.hex ? 'active' : ''}" data-ink-color="${c.hex}" title="${c.name}" style="background:${c.hex};"></span>`).join('')}
+    </div>
+    <div class="dock-sep dock-expandable"></div>
+    <button class="dock-btn dock-expandable" id="btn-ink-undo" title="撤销上一笔 (Ctrl+Z)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>
+      </svg>
+    </button>
+    <button class="dock-btn dock-expandable" id="btn-ink-redo" title="重做 (Ctrl+Y)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/>
+      </svg>
+    </button>
+    <a class="dock-btn dock-expandable" href="/api/books/${encodeURIComponent(state.currentBook.id)}/export_annotated_pdf" title="导出带批注的新 PDF">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+      </svg>
+    </a>
+    <div class="dock-sep dock-expandable"></div>
+    <button class="dock-btn dock-expandable" id="btn-zoom-in" title="放大页面">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <line x1="12" y1="6" x2="12" y2="18"/><line x1="6" y1="12" x2="18" y2="12"/>
+      </svg>
+    </button>
+    <span class="dock-zoom-val dock-expandable" id="btn-zoom-reset" title="点击恢复 100%">${Math.round((state.pdfZoom || 1) * 100)}%</span>
+    <button class="dock-btn dock-expandable" id="btn-zoom-out" title="缩小页面">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <line x1="6" y1="12" x2="18" y2="12"/>
+      </svg>
+    </button>
+  `;
+  bindPdfInkToolbar();
+}
+
 function renderChapterContent() {
   if (!state.chapter) return;
   const paper = $('reader-paper');
@@ -1311,15 +1489,15 @@ function renderChapterContent() {
     paper.style.setProperty('--pdf-zoom', String(state.pdfZoom || 1));
     const pStart = state.chapter.pageStart;
     const pEnd = typeof state.chapter.pageEnd === 'number' ? state.chapter.pageEnd : pStart;
-    const totalPages = state.currentBook.pageCount || (pEnd + 1);
     const scale = state.pdfZoom >= 1.2 ? 2.0 : 1.6;
-    const zooms = [0.8, 1, 1.2, 1.5];
     const pagesHtml = [];
     for (let p = pStart; p <= pEnd; p++) {
       const url = `/api/books/${encodeURIComponent(state.currentBook.id)}/pdf_page/${p}?scale=${scale}`;
       pagesHtml.push(`
-        <div class="pdf-orig-card" data-scan-page="${p}">
+        <div class="pdf-orig-card tool-${state.pdfInkTool}" data-scan-page="${p}" data-ink-page="${p}">
           <img class="pdf-orig-img" src="${url}" loading="lazy" alt="第 ${p + 1} 页" />
+          <canvas class="pdf-ink-canvas" data-canvas-page="${p}"></canvas>
+          <div class="pdf-text-layer" data-text-page="${p}"></div>
           <div class="pdf-side-pill">
             <span>P.${p + 1}</span>
             <button class="page-note-btn" data-page-note="${p}" title="记录第 ${p + 1} 页笔记">✎</button>
@@ -1327,29 +1505,356 @@ function renderChapterContent() {
         </div>
       `);
     }
-    $('reader-content').innerHTML = `
-      <div class="pdf-orig-bar">
-        <span>原版页面（第 ${pStart + 1}${pEnd > pStart ? '–' + (pEnd + 1) : ''} 页 / 共 ${totalPages} 页）</span>
-        <div class="pills">
-          ${zooms.map((z) => `<button class="pill ${state.pdfZoom === z ? 'active' : ''}" data-pdf-zoom="${z}" style="padding:2px 9px;font-size:11px;">${Math.round(z * 100)}%</button>`).join('')}
-        </div>
-      </div>
-      <div class="pdf-orig-list">${pagesHtml.join('')}</div>
-    `;
-    $('reader-content').querySelectorAll('[data-pdf-zoom]').forEach((b) => {
-      b.addEventListener('click', () => {
-        state.pdfZoom = parseFloat(b.dataset.pdfZoom);
-        renderChapterContent();
-      });
-    });
+    $('reader-content').innerHTML = `<div class="pdf-orig-list">${pagesHtml.join('')}</div>`;
+    renderPdfDock();
+    setupPdfInkPages();
     bindPageNoteButtons();
   } else {
     paper.classList.remove('pdf-orig-mode');
     paper.style.removeProperty('--pdf-zoom');
+    renderPdfDock();
     applySettings();
     renderInlineHighlights();
     bindPageNoteButtons();
   }
+}
+
+/* ===== PDF ORIGINAL PAGE INK / ERASER / FREE TEXT ===== */
+let _inkSaveTimer = null;
+function ensurePageInk(pno) {
+  const k = String(pno);
+  if (!state.pdfInk.pages) state.pdfInk.pages = {};
+  if (!state.pdfInk.pages[k]) state.pdfInk.pages[k] = { strokes: [], texts: [] };
+  if (!Array.isArray(state.pdfInk.pages[k].strokes)) state.pdfInk.pages[k].strokes = [];
+  if (!Array.isArray(state.pdfInk.pages[k].texts)) state.pdfInk.pages[k].texts = [];
+  return state.pdfInk.pages[k];
+}
+let _pendingInkSave = null;
+function flushPdfInkSave() {
+  if (!_pendingInkSave) return;
+  const { bid, payload } = _pendingInkSave;
+  _pendingInkSave = null;
+  clearTimeout(_inkSaveTimer);
+  api(`/api/books/${encodeURIComponent(bid)}/pdf_ink`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: payload,
+  }).catch(() => {});
+}
+function scheduleSavePdfInk() {
+  const bid = state.currentBook?.id;
+  if (!bid) return;
+  _pendingInkSave = { bid, payload: JSON.stringify(state.pdfInk) };
+  clearTimeout(_inkSaveTimer);
+  _inkSaveTimer = setTimeout(flushPdfInkSave, 350);
+}
+function bindPdfInkToolbar() {
+  const dock = $('pdf-dock');
+  if (!dock) return;
+  $('btn-dock-fold')?.addEventListener('click', () => {
+    state.pdfDockCollapsed = !state.pdfDockCollapsed;
+    renderPdfDock();
+  });
+  dock.querySelectorAll('[data-ink-tool]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.pdfInkTool = btn.dataset.inkTool;
+      dock.querySelectorAll('[data-ink-tool]').forEach((b) => b.classList.toggle('active', b.dataset.inkTool === state.pdfInkTool));
+      $('reader-content').querySelectorAll('.pdf-orig-card').forEach((c) => {
+        c.classList.remove('tool-view', 'tool-pen', 'tool-eraser', 'tool-text');
+        c.classList.add('tool-' + state.pdfInkTool);
+      });
+    });
+  });
+  dock.querySelectorAll('[data-ink-color]').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      state.pdfInkColor = dot.dataset.inkColor;
+      dock.querySelectorAll('[data-ink-color]').forEach((d) => d.classList.toggle('active', d.dataset.inkColor === state.pdfInkColor));
+    });
+  });
+  $('btn-ink-undo')?.addEventListener('click', undoPdfInk);
+  $('btn-ink-redo')?.addEventListener('click', redoPdfInk);
+  const zooms = [0.8, 1, 1.2, 1.5];
+  $('btn-zoom-in')?.addEventListener('click', () => {
+    const idx = zooms.indexOf(state.pdfZoom);
+    const next = zooms[Math.min(zooms.length - 1, (idx === -1 ? 1 : idx) + 1)];
+    if (next !== state.pdfZoom) { state.pdfZoom = next; renderChapterContent(); }
+  });
+  $('btn-zoom-reset')?.addEventListener('click', () => {
+    if (state.pdfZoom !== 1) { state.pdfZoom = 1; renderChapterContent(); }
+  });
+  $('btn-zoom-out')?.addEventListener('click', () => {
+    const idx = zooms.indexOf(state.pdfZoom);
+    const next = zooms[Math.max(0, (idx === -1 ? 1 : idx) - 1)];
+    if (next !== state.pdfZoom) { state.pdfZoom = next; renderChapterContent(); }
+  });
+}
+function undoPdfInk() {
+  const last = state.pdfInkUndo.pop();
+  if (!last) { toast('没有可撤销的操作'); return; }
+  const pd = ensurePageInk(last.pageIdx);
+  if (last.kind === 'stroke') {
+    const idx = pd.strokes.lastIndexOf(last.item);
+    if (idx !== -1) pd.strokes.splice(idx, 1);
+    renderPdfPageInk(last.pageIdx);
+  } else if (last.kind === 'text') {
+    const idx = pd.texts.findIndex((t) => t.id === last.item.id);
+    if (idx !== -1) pd.texts.splice(idx, 1);
+    renderPdfPageTexts(last.pageIdx);
+  } else if (last.kind === 'erase') {
+    pd.strokes.push(...last.items);
+    renderPdfPageInk(last.pageIdx);
+  }
+  state.pdfInkRedo.push(last);
+  scheduleSavePdfInk();
+}
+function redoPdfInk() {
+  const item = state.pdfInkRedo.pop();
+  if (!item) { toast('没有可重做的操作'); return; }
+  const pd = ensurePageInk(item.pageIdx);
+  if (item.kind === 'stroke') {
+    pd.strokes.push(item.item);
+    renderPdfPageInk(item.pageIdx);
+  } else if (item.kind === 'text') {
+    pd.texts.push(item.item);
+    renderPdfPageTexts(item.pageIdx);
+  } else if (item.kind === 'erase') {
+    const rmSet = new Set(item.items);
+    pd.strokes = pd.strokes.filter((s) => !rmSet.has(s));
+    renderPdfPageInk(item.pageIdx);
+  }
+  state.pdfInkUndo.push(item);
+  scheduleSavePdfInk();
+}
+function renderPdfPageInk(pno) {
+  const canvas = $('reader-content').querySelector(`[data-canvas-page="${pno}"]`);
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cw = Math.round(rect.width * dpr);
+  const ch = Math.round(rect.height * dpr);
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const strokes = state.pdfInk.pages?.[String(pno)]?.strokes || [];
+  for (const st of strokes) {
+    const pts = st.points || [];
+    if (pts.length < 2) continue;
+    ctx.beginPath();
+    ctx.strokeStyle = st.color || '#e0455a';
+    ctx.lineWidth = Math.max(1.5, (st.width || 0.0032) * cw);
+    ctx.moveTo(pts[0][0] * cw, pts[0][1] * ch);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i][0] * cw, pts[i][1] * ch);
+    }
+    ctx.stroke();
+  }
+}
+function renderPdfPageTexts(pno) {
+  const layer = $('reader-content').querySelector(`[data-text-page="${pno}"]`);
+  if (!layer) return;
+  const texts = state.pdfInk.pages?.[String(pno)]?.texts || [];
+  layer.innerHTML = '';
+  for (const tb of texts) {
+    const el = document.createElement('div');
+    el.className = 'pdf-free-text';
+    el.style.left = (tb.x * 100).toFixed(2) + '%';
+    el.style.top = (tb.y * 100).toFixed(2) + '%';
+    el.style.color = tb.color || '#e0455a';
+    el.innerHTML = `<span>${escapeHtml(tb.text)}</span><button class="ft-del" title="删除文字">✕</button>`;
+    el.querySelector('.ft-del').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pd = ensurePageInk(pno);
+      pd.texts = pd.texts.filter((x) => x.id !== tb.id);
+      renderPdfPageTexts(pno);
+      scheduleSavePdfInk();
+    });
+    el.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      openFreeTextEditor(pno, layer, tb.x, tb.y, tb);
+    });
+    el.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.ft-del')) return;
+      e.stopPropagation();
+      const lRect = layer.getBoundingClientRect();
+      const startX = e.clientX, startY = e.clientY;
+      const origX = tb.x, origY = tb.y;
+      let moved = false;
+      const onMove = (ev) => {
+        const dx = (ev.clientX - startX) / Math.max(1, lRect.width);
+        const dy = (ev.clientY - startY) / Math.max(1, lRect.height);
+        if (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002) moved = true;
+        tb.x = Math.max(0.01, Math.min(0.88, origX + dx));
+        tb.y = Math.max(0.01, Math.min(0.92, origY + dy));
+        el.style.left = (tb.x * 100).toFixed(2) + '%';
+        el.style.top = (tb.y * 100).toFixed(2) + '%';
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        if (moved) scheduleSavePdfInk();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+    layer.appendChild(el);
+  }
+}
+function openFreeTextEditor(pno, layer, nx, ny, existing = null) {
+  layer.querySelectorAll('.pdf-free-editor').forEach((x) => x.remove());
+  const ta = document.createElement('textarea');
+  ta.className = 'pdf-free-editor';
+  ta.rows = 2;
+  ta.placeholder = '输入批注文字（失焦或 Ctrl+Enter 保存）';
+  ta.style.left = (nx * 100).toFixed(2) + '%';
+  ta.style.top = (ny * 100).toFixed(2) + '%';
+  ta.style.color = existing ? (existing.color || state.pdfInkColor) : state.pdfInkColor;
+  ta.value = existing ? existing.text : '';
+  let done = false;
+  const commit = () => {
+    if (done) return;
+    done = true;
+    const val = ta.value.trim();
+    ta.remove();
+    const pd = ensurePageInk(pno);
+    if (existing) {
+      if (val) {
+        existing.text = val;
+      } else {
+        pd.texts = pd.texts.filter((x) => x.id !== existing.id);
+      }
+    } else if (val) {
+      const item = { id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), x: nx, y: ny, text: val, color: state.pdfInkColor, size: 0.02 };
+      pd.texts.push(item);
+      state.pdfInkUndo.push({ pageIdx: pno, kind: 'text', item });
+      state.pdfInkRedo = [];
+    }
+    renderPdfPageTexts(pno);
+    scheduleSavePdfInk();
+  };
+  ta.addEventListener('blur', commit);
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { done = true; ta.remove(); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+  });
+  layer.appendChild(ta);
+  ta.focus();
+}
+function eraseNearPoint(pno, nx, ny) {
+  const pd = ensurePageInk(pno);
+  const thr2 = 0.022 * 0.022;
+  const removed = [];
+  const kept = [];
+  for (const st of pd.strokes) {
+    let hit = false;
+    for (const pt of (st.points || [])) {
+      const dx = pt[0] - nx, dy = pt[1] - ny;
+      if (dx * dx + dy * dy <= thr2) { hit = true; break; }
+    }
+    if (hit) removed.push(st);
+    else kept.push(st);
+  }
+  if (removed.length) {
+    pd.strokes = kept;
+    state.pdfInkUndo.push({ pageIdx: pno, kind: 'erase', items: removed });
+    state.pdfInkRedo = [];
+    renderPdfPageInk(pno);
+    scheduleSavePdfInk();
+  }
+}
+let _inkResizeTimer = null;
+if (window.ResizeObserver) {
+  new ResizeObserver(() => {
+    if (state.pdfViewMode !== 'original') return;
+    clearTimeout(_inkResizeTimer);
+    _inkResizeTimer = setTimeout(renderAllPdfInkLayers, 100);
+  }).observe($('reader-paper'));
+}
+function renderAllPdfInkLayers() {
+  $('reader-content').querySelectorAll('[data-ink-page]').forEach((card) => {
+    const pno = parseInt(card.dataset.inkPage, 10);
+    renderPdfPageInk(pno);
+    renderPdfPageTexts(pno);
+  });
+}
+function setupPdfInkPages() {
+  $('reader-content').querySelectorAll('[data-ink-page]').forEach((card) => {
+    const pno = parseInt(card.dataset.inkPage, 10);
+    const img = card.querySelector('.pdf-orig-img');
+    const canvas = card.querySelector('.pdf-ink-canvas');
+    const layer = card.querySelector('.pdf-text-layer');
+    const redraw = () => { renderPdfPageInk(pno); renderPdfPageTexts(pno); };
+    if (img.complete) requestAnimationFrame(redraw);
+    img.addEventListener('load', redraw);
+
+    let drawing = false;
+    let curStroke = null;
+    const normPt = (e) => {
+      const r = canvas.getBoundingClientRect();
+      return [
+        Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))),
+        Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height))),
+      ];
+    };
+    canvas.addEventListener('pointerdown', (e) => {
+      if (state.pdfInkTool !== 'pen' && state.pdfInkTool !== 'eraser') return;
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      drawing = true;
+      const pt = normPt(e);
+      if (state.pdfInkTool === 'eraser') {
+        eraseNearPoint(pno, pt[0], pt[1]);
+      } else {
+        const pd = ensurePageInk(pno);
+        curStroke = { color: state.pdfInkColor, width: state.pdfInkWidth, points: [pt] };
+        pd.strokes.push(curStroke);
+        state.pdfInkUndo.push({ pageIdx: pno, kind: 'stroke', item: curStroke });
+      }
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      const pt = normPt(e);
+      if (state.pdfInkTool === 'eraser') {
+        eraseNearPoint(pno, pt[0], pt[1]);
+      } else if (curStroke) {
+        const last = curStroke.points[curStroke.points.length - 1];
+        if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 0.0025) {
+          curStroke.points.push(pt);
+          renderPdfPageInk(pno);
+        }
+      }
+    });
+    const finishDraw = () => {
+      if (!drawing) return;
+      drawing = false;
+      if (curStroke) {
+        if (curStroke.points.length < 2) {
+          const pd = ensurePageInk(pno);
+          pd.strokes.pop();
+          state.pdfInkUndo.pop();
+        } else {
+          state.pdfInkRedo = [];
+          renderPdfPageInk(pno);
+          scheduleSavePdfInk();
+        }
+        curStroke = null;
+      }
+    };
+    canvas.addEventListener('pointerup', finishDraw);
+    canvas.addEventListener('pointercancel', finishDraw);
+
+    layer.addEventListener('click', (e) => {
+      if (state.pdfInkTool !== 'text' || e.target !== layer) return;
+      const r = layer.getBoundingClientRect();
+      const nx = Math.max(0.01, Math.min(0.85, (e.clientX - r.left) / Math.max(1, r.width)));
+      const ny = Math.max(0.01, Math.min(0.90, (e.clientY - r.top) / Math.max(1, r.height)));
+      openFreeTextEditor(pno, layer, nx, ny);
+    });
+  });
 }
 
 function bindPageNoteButtons() {
@@ -1403,6 +1908,7 @@ function scrollToTargetPara(paraIdx) {
 $('btn-pdf-mode').addEventListener('click', () => {
   if (state.currentBook?.format !== 'PDF') return;
   state.pdfViewMode = state.pdfViewMode === 'original' ? 'reflow' : 'original';
+  try { localStorage.setItem('aura_pdf_mode_' + state.currentBook.id, state.pdfViewMode); } catch {}
   if (state.pdfViewMode === 'original') stopTTS();
   syncPdfModeBtn();
   renderChapterContent();
@@ -2400,6 +2906,11 @@ document.addEventListener('keydown', (e) => {
   if ($('reader-view').style.display !== 'flex') return;
   const tag = (e.target?.tagName || '').toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+  if ((e.ctrlKey || e.metaKey) && state.pdfViewMode === 'original') {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoPdfInk(); return; }
+    if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redoPdfInk(); return; }
+  }
   if (e.key === 'ArrowLeft' && state.chapter?.idx > 0) {
     loadChapter(state.chapter.idx - 1);
   } else if (e.key === 'ArrowRight' && state.chapter && state.chapter.idx < state.toc.length - 1) {
@@ -2518,6 +3029,27 @@ $('btn-all-hl').addEventListener('click', async () => {
   });
   $('all-hl-modal').classList.add('open');
 });
+$('btn-check-update')?.addEventListener('click', async () => {
+  const btn = $('btn-check-update');
+  btn.disabled = true;
+  btn.textContent = '检查中…';
+  try {
+    const res = await api('/api/version/check');
+    if (res.hasUpdate) {
+      if (confirm(`发现新版本 ${res.latest}（当前 ${res.current}）！\n\n${res.notes || '点击确定前往 GitHub Releases 下载更新。'}\n\n是否现在打开下载页面？`)) {
+        window.open(res.url, '_blank');
+      }
+    } else {
+      toast(`当前已是最新版本（${res.current}）`, 3000);
+    }
+  } catch (e) {
+    toast(`检查更新失败：${e.message}`, 4000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '检查更新';
+  }
+});
+
 $('btn-export-all-hl').addEventListener('click', () => { window.location.href = '/api/highlights/export'; });
 
 // Drag & Drop import (only trigger for external OS files, never page images/text)

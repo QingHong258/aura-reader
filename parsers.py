@@ -706,25 +706,61 @@ def parse_pdf(file_path: str, book_id: str, covers_dir: str, default_title: str 
             except Exception:
                 cover_file = None
 
-        # Fast sample (~12 pages) for median body font size
+        # Fast sample (~12 pages) for median body font size + layout classification
         sample_sizes = []
+        sampled_n = 0
+        scanned_pages = 0
+        landscape_pages = 0
+        twocol_pages = 0
         step = max(1, page_count // 12)
         for pno in range(0, page_count, step):
-            pdict = doc[pno].get_text('dict')
+            pg = doc[pno]
+            pw, ph = pg.rect.width, pg.rect.height
+            sampled_n += 1
+            if pw > ph * 1.08:
+                landscape_pages += 1
+            pdict = pg.get_text('dict')
+            page_chars = 0
+            left_cols = 0
+            right_cols = 0
             for blk in pdict.get('blocks', []):
                 if blk.get('type') != 0:
                     continue
+                blk_chars = 0
                 for ln in blk.get('lines', []):
                     for sp in ln.get('spans', []):
                         txt = (sp.get('text') or '').strip()
                         sz = sp.get('size') or 0
-                        if txt and sz > 4:
-                            sample_sizes.extend([round(sz, 1)] * min(len(txt), 15))
+                        if txt:
+                            blk_chars += len(txt)
+                            if sz > 4:
+                                sample_sizes.extend([round(sz, 1)] * min(len(txt), 15))
+                page_chars += blk_chars
+                if blk_chars >= 20 and pw > 0:
+                    bx0, _, bx1, _ = blk.get('bbox', (0, 0, 0, 0))
+                    if (bx1 - bx0) < pw * 0.52:
+                        if bx1 < pw * 0.54:
+                            left_cols += 1
+                        elif bx0 > pw * 0.46:
+                            right_cols += 1
+            if page_chars < 40:
+                scanned_pages += 1
+            if left_cols >= 2 and right_cols >= 2:
+                twocol_pages += 1
         if sample_sizes:
             sample_sizes.sort()
             body_size = sample_sizes[len(sample_sizes) // 2]
         else:
             body_size = 11.0
+        default_view_mode = (
+            'original'
+            if sampled_n > 0 and (
+                scanned_pages >= sampled_n * 0.5
+                or landscape_pages >= sampled_n * 0.5
+                or twocol_pages >= sampled_n * 0.4
+            )
+            else 'reflow'
+        )
 
         # Build chapter page ranges from PDF bookmarks (TOC) or 10-page chunks
         raw_toc = doc.get_toc() or []
@@ -798,6 +834,7 @@ def parse_pdf(file_path: str, book_id: str, covers_dir: str, default_title: str 
         'cover': cover_file,
         'pageCount': page_count,
         'bodySize': body_size,
+        'defaultViewMode': default_view_mode,
         'chapters': chapters,
     }
 

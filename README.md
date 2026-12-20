@@ -6,12 +6,12 @@
 
 <p align="center">
   <strong>极简、羽毛级、零绑定的本地桌面电子书阅读器</strong><br />
-  <sub>纯源码仅 180 KB · 无 Electron 巨型框架 · 支持 EPUB / PDF / TXT / Markdown · 流式翻译 · AI 共读 · Edge TTS 朗读</sub>
+  <sub>纯源码仅 ~210 KB · 无 Electron 巨型框架 · 支持 EPUB / PDF / TXT / Markdown · PDF 自由画笔批注与导出 · 流式翻译 · AI 共读 · Edge TTS 朗读</sub>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.0.0-2c6d4e" alt="Version" />
-  <img src="https://img.shields.io/badge/Source%20Code-180%20KB-4fa67a" alt="Code Size" />
+  <img src="https://img.shields.io/badge/Version-v1.0.1-2c6d4e" alt="Version" />
+  <img src="https://img.shields.io/badge/Source%20Code-210%20KB-4fa67a" alt="Code Size" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab" alt="Python" />
   <img src="https://img.shields.io/badge/License-AGPL--3.0-8b5638" alt="License" />
 </p>
@@ -23,11 +23,12 @@
 
 ## 核心特性
 
-- **极速轻量，拒绝臃肿**：全套前后端纯原生代码仅 **180 KB**（零 React / Vue / Electron / PDF.js），复用系统 Edge / Chrome 独立窗口（无 Edge/Chrome 时自动回退默认浏览器），后端 3 本书 LRU 内存上限。
+- **极速轻量，拒绝臃肿**：全套前后端纯原生代码仅 **~210 KB**（零 React / Vue / Electron / PDF.js），复用系统 Edge / Chrome 独立窗口（无 Edge/Chrome 时自动回退默认浏览器），后端 3 本书 LRU 内存上限。
 - **多格式阅读与大 PDF 秒开**：
   - 原生支持 **EPUB / PDF / TXT / Markdown**，直接拖入窗口即可导入；
   - **PDF 按章懒加载**：实测 1,090 页大部头 PDF 从 24 秒优化至 **~0.26 秒秒开**；
-  - **重排 / 原版双模式**：默认智能重排（跨块合并自然段、双层 OCR 去重、首字下沉修复），顶栏一键切换高清 85% 质量 JPEG **原版页**；
+  - **重排 / 原版智能双模式**：自动识别扫描件、横向画册与双栏论文（默认进原版页）或单栏文字书（默认进智能重排），并按书自动记住你的切换偏好；
+  - **PDF 原版页极简批注套件（v1.0.1 新增）**：右侧可折叠纯图标悬浮工具栏，支持 **4 色自由画笔、橡皮整笔擦除、可拖拽自由文本批注、撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）、页面缩放**，并支持**一键导出带永久矢量批注的新 PDF**；
   - **扫描件友好**：无文字扫描页自动显示原图，并在每页右下角提供极简 `P.x · ✎` 胶囊按钮随时记页级笔记。
 - **安静克制的精读体验**：
   - **独立左侧目录 + 全书关键词搜索**（懒加载 PDF 同样支持 100% 全书检索）；
@@ -40,14 +41,14 @@
   - **划词流式翻译**：选中外文单词或句子即刻逐字流式出译文（自动区分词典释义与学术/文学句段），支持 **`贴到段下`** 双语对照与 **`存为批注`**，不污染聊天历史；
   - **右侧 AI 聊书**：支持轻量 Markdown 渲染、按书自动保存最近 20 条记录、一键 **`复制对话`**。
 - **免费高拟真语音朗读（Edge TTS）**：支持多款中英文自然语音、语速调节、**划词读选段**，以及开启朗读栏后**单击任意段落开始连读**。
-- **数据完全归你所有**：所有书籍、封面与 JSON 笔记均存在本地，支持在书库 **`⚙ 数据目录`** 中一键迁移整个数据目录（方便接入 OneDrive / 坚果云同步）及一键清理临时缓存。
+- **数据完全归你所有**：所有书籍、封面与 JSON 笔记均存在本地，支持在书库 **`⚙ 数据目录`** 中一键迁移整个数据目录（方便接入 OneDrive / 坚果云同步）、一键清理临时缓存，以及页脚手动 **`检查更新`**（连接 GitHub Releases，绝不静默弹窗）。
 
 ---
 
 ## 快速开始
 
 ### 方式一：Windows 绿色免安装版（推荐普通用户）
-1. 前往本仓库右侧 **[Releases](../../releases)** 下载 `灵光阅读-v1.0.0-绿色免安装版.zip`；
+1. 前往本仓库右侧 **[Releases](../../releases)** 下载 `灵光阅读-v1.0.1-绿色免安装版.zip`；
 2. 完整解压到任意目录，双击 **`灵光阅读.exe`** 即可使用（无需安装 Python）；
 3. 首次运行如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」即可。
 
@@ -70,7 +71,7 @@ python launcher.py
 pip install pyinstaller
 powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1
 ```
-打包脚本会自动压缩内嵌静态前端、写入 `.exe` 版本与版权属性，并在 `dist/` 下生成纯净的 `灵光阅读-v1.0.0-绿色免安装版.zip`（绝不包含本地 `data/` 与 `storage.json`）。
+打包脚本会自动压缩内嵌静态前端、写入 `.exe` 版本与版权属性，并在 `dist/` 下生成纯净的 `灵光阅读-v1.0.1-绿色免安装版.zip`（绝不包含本地 `data/` 与 `storage.json`）。
 
 ### 运行自动化回归测试
 ```bash

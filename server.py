@@ -20,6 +20,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import edge_tts
 from parsers import parse_book, parse_pdf_chapter
 
+APP_VERSION = '1.0.1'
+GITHUB_REPO = 'QingHong258/aura-reader'
+
 if getattr(sys, 'frozen', False):
     ROOT = os.path.dirname(os.path.abspath(sys.executable))
     BUNDLE_DIR = getattr(sys, '_MEIPASS', ROOT)
@@ -36,23 +39,25 @@ BOOKS_DIR = os.path.join(DATA_DIR, 'books')
 COVERS_DIR = os.path.join(DATA_DIR, 'covers')
 TTS_CACHE_DIR = os.path.join(DATA_DIR, 'tts_cache')
 PDF_CACHE_DIR = os.path.join(DATA_DIR, 'pdf_cache')
+PDF_INK_DIR = os.path.join(DATA_DIR, 'pdf_ink')
 LIBRARY_FILE = os.path.join(DATA_DIR, 'library.json')
 HIGHLIGHTS_FILE = os.path.join(DATA_DIR, 'highlights.json')
 SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
 
 
 def _apply_data_dir(target_dir: str):
-    global DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR
+    global DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR, PDF_INK_DIR
     global LIBRARY_FILE, HIGHLIGHTS_FILE, SETTINGS_FILE
     DATA_DIR = os.path.abspath(target_dir)
     BOOKS_DIR = os.path.join(DATA_DIR, 'books')
     COVERS_DIR = os.path.join(DATA_DIR, 'covers')
     TTS_CACHE_DIR = os.path.join(DATA_DIR, 'tts_cache')
     PDF_CACHE_DIR = os.path.join(DATA_DIR, 'pdf_cache')
+    PDF_INK_DIR = os.path.join(DATA_DIR, 'pdf_ink')
     LIBRARY_FILE = os.path.join(DATA_DIR, 'library.json')
     HIGHLIGHTS_FILE = os.path.join(DATA_DIR, 'highlights.json')
     SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
-    for d in (STATIC_DIR, DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR):
+    for d in (STATIC_DIR, DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR, PDF_INK_DIR):
         os.makedirs(d, exist_ok=True)
 
 
@@ -290,7 +295,7 @@ def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = Fal
             raise
 
     with _LOCK:
-        for sub in ('', 'books', 'covers', 'tts_cache', 'pdf_cache'):
+        for sub in ('', 'books', 'covers', 'tts_cache', 'pdf_cache', 'pdf_ink'):
             os.makedirs(os.path.join(new_dir, sub) if sub else new_dir, exist_ok=True)
 
         if migrate:
@@ -298,7 +303,7 @@ def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = Fal
                 src_f = os.path.join(old_dir, fname)
                 if os.path.isfile(src_f):
                     shutil.copy2(src_f, os.path.join(new_dir, fname))
-            for sub in ('books', 'covers'):
+            for sub in ('books', 'covers', 'pdf_ink'):
                 src_sub = os.path.join(old_dir, sub)
                 dst_sub = os.path.join(new_dir, sub)
                 if os.path.isdir(src_sub):
@@ -320,7 +325,7 @@ def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = Fal
                         os.remove(old_f)
                     except Exception:
                         pass
-            for sub in ('books', 'covers', 'tts_cache', 'pdf_cache'):
+            for sub in ('books', 'covers', 'tts_cache', 'pdf_cache', 'pdf_ink'):
                 old_sub = os.path.join(old_dir, sub)
                 if os.path.isdir(old_sub):
                     shutil.rmtree(old_sub, ignore_errors=True)
@@ -348,6 +353,122 @@ def _clear_caches() -> int:
                 shutil.rmtree(d, ignore_errors=True)
             os.makedirs(d, exist_ok=True)
     return freed
+
+
+def _get_pdf_ink(bid: str) -> dict:
+    fp = os.path.join(PDF_INK_DIR, f'{bid}.json')
+    data = _load_json(fp, {'pages': {}})
+    if not isinstance(data.get('pages'), dict):
+        data = {'pages': {}}
+    return data
+
+
+def _save_pdf_ink(bid: str, data: dict):
+    os.makedirs(PDF_INK_DIR, exist_ok=True)
+    fp = os.path.join(PDF_INK_DIR, f'{bid}.json')
+    _save_json(fp, {'pages': data.get('pages', {})})
+
+
+def _hex_to_rgb_norm(hex_str: str):
+    h = (hex_str or '#388be3').lstrip('#')
+    if len(h) != 6:
+        return (0.22, 0.55, 0.89)
+    try:
+        return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+    except ValueError:
+        return (0.22, 0.55, 0.89)
+
+
+def _export_annotated_pdf_bytes(book_meta) -> bytes:
+    import pymupdf
+
+    fp = os.path.join(BOOKS_DIR, book_meta['filename'])
+    ink = _get_pdf_ink(book_meta['id']).get('pages', {})
+    with pymupdf.open(fp) as doc:
+        for p_key, pdata in ink.items():
+            try:
+                pno = int(p_key)
+            except ValueError:
+                continue
+            if pno < 0 or pno >= len(doc) or not isinstance(pdata, dict):
+                continue
+            page = doc[pno]
+            pw, ph = page.rect.width, page.rect.height
+
+            # Burn freehand strokes as crisp vector paths
+            for st in pdata.get('strokes', []):
+                pts = st.get('points') or []
+                if len(pts) < 2:
+                    continue
+                color = _hex_to_rgb_norm(st.get('color', '#388be3'))
+                width = max(0.8, min(14.0, float(st.get('width', 0.0032)) * pw))
+                shape = page.new_shape()
+                abs_pts = [pymupdf.Point(float(pt[0]) * pw, float(pt[1]) * ph) for pt in pts]
+                shape.draw_polyline(abs_pts)
+                shape.finish(color=color, width=width, lineCap=1, lineJoin=1)
+                shape.commit()
+
+            # Burn free-floating text notes (supports Chinese via china-s font)
+            for tb in pdata.get('texts', []):
+                txt = (tb.get('text') or '').strip()
+                if not txt:
+                    continue
+                x = max(0.0, min(0.95, float(tb.get('x', 0.1)))) * pw
+                y = max(0.0, min(0.95, float(tb.get('y', 0.1)))) * ph
+                color = _hex_to_rgb_norm(tb.get('color', '#e0455a'))
+                fs = max(8.0, min(28.0, float(tb.get('size', 0.02)) * pw))
+                rect = pymupdf.Rect(x, y, min(pw - 8, x + max(180.0, pw * 0.42)), min(ph - 8, y + ph * 0.35))
+                has_cjk = any(ord(ch) > 127 for ch in txt)
+                try:
+                    page.insert_textbox(
+                        rect, txt,
+                        fontsize=fs,
+                        fontname='china-s' if has_cjk else 'helv',
+                        color=color,
+                    )
+                except Exception:
+                    page.insert_text(pymupdf.Point(x, y + fs), txt, fontsize=fs, color=color)
+
+        return doc.tobytes(garbage=2, deflate=True)
+
+
+def _parse_ver_tuple(v: str):
+    nums = re.findall(r'\d+', str(v or ''))
+    return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+
+def _check_github_update():
+    url = f'https://api.github.com/repos/{GITHUB_REPO}/releases/latest'
+    req = urllib.request.Request(
+        url,
+        headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'AuraReader/' + APP_VERSION},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        latest_tag = (data.get('tag_name') or '').strip()
+        html_url = data.get('html_url') or f'https://github.com/{GITHUB_REPO}/releases'
+        notes = (data.get('body') or '').strip()[:260]
+        has_update = _parse_ver_tuple(latest_tag) > _parse_ver_tuple(APP_VERSION)
+        return {
+            'current': 'v' + APP_VERSION,
+            'latest': latest_tag or ('v' + APP_VERSION),
+            'hasUpdate': has_update,
+            'url': html_url,
+            'notes': notes,
+        }
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {
+                'current': 'v' + APP_VERSION,
+                'latest': 'v' + APP_VERSION,
+                'hasUpdate': False,
+                'url': f'https://github.com/{GITHUB_REPO}/releases',
+                'notes': '仓库尚未发布更新的 Release',
+            }
+        raise RuntimeError(f'GitHub 返回 HTTP {e.code}')
+    except Exception as e:
+        raise RuntimeError(f'无法连接 GitHub（{e}）')
 
 
 def _import_book_file(src_path: str, original_name: str):
@@ -492,7 +613,13 @@ class ReaderHandler(BaseHTTPRequestHandler):
 
         if p == '/api/storage':
             cache_bytes = _dir_size_bytes(PDF_CACHE_DIR) + _dir_size_bytes(TTS_CACHE_DIR)
-            return self._send_json({'dataDir': DATA_DIR, 'defaultDataDir': DEFAULT_DATA_DIR, 'cacheBytes': cache_bytes})
+            return self._send_json({'dataDir': DATA_DIR, 'defaultDataDir': DEFAULT_DATA_DIR, 'cacheBytes': cache_bytes, 'version': 'v' + APP_VERSION})
+
+        if p == '/api/version/check':
+            try:
+                return self._send_json(_check_github_update())
+            except Exception as e:
+                return self._send_json({'error': str(e), 'current': 'v' + APP_VERSION}, 502)
 
         if p == '/api/highlights':
             book_id = qs.get('book_id', [None])[0]
@@ -522,9 +649,35 @@ class ReaderHandler(BaseHTTPRequestHandler):
                         item['pageStart'] = c['pageStart']
                         item['pageEnd'] = c['pageEnd']
                     toc.append(item)
-                return self._send_json({'book': meta, 'toc': toc})
+                return self._send_json({'book': meta, 'toc': toc, 'defaultViewMode': book.get('defaultViewMode', 'reflow')})
             except Exception as e:
                 return self._send_json({'error': str(e)}, 500)
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_ink$', p)
+        if m:
+            bid = m.group(1)
+            return self._send_json(_get_pdf_ink(bid))
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/export_annotated_pdf$', p)
+        if m:
+            bid = m.group(1)
+            lib = _get_library().get('books', [])
+            meta = next((b for b in lib if b['id'] == bid), None)
+            if not meta or meta.get('format') != 'PDF':
+                return self._send_json({'error': 'PDF 书籍不存在'}, 404)
+            try:
+                pdf_bytes = _export_annotated_pdf_bytes(meta)
+                safe_name = re.sub(r'[\\/:*?"<>|]+', '_', meta.get('title') or 'annotated')[:50] + '-已批注.pdf'
+                encoded = urllib.parse.quote(safe_name)
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/pdf')
+                self.send_header('Content-Length', str(len(pdf_bytes)))
+                self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{encoded}")
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+                return
+            except Exception as e:
+                return self._send_json({'error': f'导出批注 PDF 失败：{e}'}, 500)
 
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_page/(\d+)$', p)
         if m:
@@ -687,6 +840,17 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 hl['items'].append(item)
                 _save_json(HIGHLIGHTS_FILE, hl)
             return self._send_json({'item': item}, 201)
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_ink$', p)
+        if m:
+            bid = m.group(1)
+            try:
+                body = self._read_json()
+                with _LOCK:
+                    _save_pdf_ink(bid, body if isinstance(body, dict) else {'pages': {}})
+                return self._send_json({'ok': True})
+            except Exception as e:
+                return self._send_json({'error': f'保存笔迹失败：{e}'}, 400)
 
         if p == '/api/storage/pick':
             try:
@@ -921,6 +1085,9 @@ class ReaderHandler(BaseHTTPRequestHandler):
             pdf_cache = os.path.join(PDF_CACHE_DIR, bid)
             if os.path.isdir(pdf_cache):
                 shutil.rmtree(pdf_cache, ignore_errors=True)
+            ink_file = os.path.join(PDF_INK_DIR, f'{bid}.json')
+            if os.path.exists(ink_file):
+                os.remove(ink_file)
             return self._send_json({'ok': True})
 
         m = re.match(r'^/api/highlights/([a-zA-Z0-9_-]+)$', p)
