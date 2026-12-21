@@ -1,10 +1,14 @@
 ﻿param(
-  [string]$Version = "1.0.0",
+  [string]$Version = "",
   [string]$PythonExe = "python"
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if (-not $Version) {
+  $SrvText = Get-Content (Join-Path $RepoRoot "server.py") -Raw -Encoding UTF8
+  if ($SrvText -match "APP_VERSION\s*=\s*'([^']+)'") { $Version = $Matches[1] } else { $Version = "1.0.0" }
+}
 $BuildRoot = Join-Path $RepoRoot "build\portable"
 $DistRoot = Join-Path $RepoRoot "dist"
 
@@ -78,8 +82,8 @@ try {
     --hidden-import _embedded_assets `
     --hidden-import edge_tts `
     --hidden-import pymupdf `
-    --hidden-import tkinter `
-    --hidden-import tkinter.filedialog `
+    --exclude-module tkinter `
+    --exclude-module _tkinter `
     --exclude-module numpy `
     --exclude-module PIL `
     --exclude-module pydantic `
@@ -94,8 +98,14 @@ try {
   Pop-Location
 }
 
-# 4. Add usage guide and compress clean release zip
+# 4. Strip unused PyMuPDF optional ONNX layout models & C/C++ dev headers (~55 MiB saved)
 $AppOutDir = Join-Path $DistRoot "灵光阅读"
+foreach ($TrimSub in @("_internal\pymupdf\layout", "_internal\pymupdf\mupdf-devel")) {
+  $TrimPath = Join-Path $AppOutDir $TrimSub
+  if (Test-Path $TrimPath) { Remove-Item $TrimPath -Recurse -Force }
+}
+
+# 5. Add usage guide, license files, and compress clean release zip
 @"
 灵光阅读（Aura Reader）v$Version 绿色免安装版 · 使用说明
 ================================================
@@ -124,9 +134,15 @@ $AppOutDir = Join-Path $DistRoot "灵光阅读"
 作者: 清泓 · bilibili: 清泓也
 Co-built with 她的吉米奈猫 · 2027
 "@ | Set-Content -Path (Join-Path $AppOutDir "使用说明.txt") -Encoding UTF8
+foreach ($DocName in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+  $DocSrc = Join-Path $RepoRoot $DocName
+  if (Test-Path $DocSrc) { Copy-Item $DocSrc -Destination (Join-Path $AppOutDir $DocName) -Force }
+}
 
 $ZipPath = Join-Path $DistRoot "灵光阅读-v$Version-绿色免安装版.zip"
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 Compress-Archive -Path $AppOutDir -DestinationPath $ZipPath -CompressionLevel Optimal
 $SizeMB = (Get-Item $ZipPath).Length / 1MB
+$Sha256 = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash
 Write-Output ("Build complete: {0} ({1:N1} MB)" -f $ZipPath, $SizeMB)
+Write-Output ("SHA-256: {0}" -f $Sha256)

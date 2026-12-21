@@ -2,6 +2,7 @@ import html
 import os
 import posixpath
 import re
+import urllib.parse
 import zipfile
 from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
@@ -27,12 +28,13 @@ def _clean_ws(s: str) -> str:
 class _ChapterHTMLSanitizer(HTMLParser):
     """Extracts clean, safe block-level HTML with sequential data-pidx attributes."""
 
-    SKIP_TAGS = {'script', 'style', 'head', 'title', 'meta', 'link', 'svg', 'noscript'}
+    SKIP_TAGS = {'script', 'style', 'head', 'title', 'meta', 'link', 'noscript'}
     BLOCK_TAGS = {'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'li', 'pre'}
     INLINE_ALLOW = {'em', 'i', 'strong', 'b', 'code', 'sub', 'sup', 'br'}
 
-    def __init__(self):
+    def __init__(self, img_resolver=None):
         super().__init__(convert_charrefs=True)
+        self.img_resolver = img_resolver
         self.skip_depth = 0
         self.blocks = []  # list of dict(tag, html, text)
         self.cur_tag = None
@@ -60,6 +62,25 @@ class _ChapterHTMLSanitizer(HTMLParser):
             self.skip_depth += 1
             return
         if self.skip_depth > 0:
+            return
+        if t in ('img', 'image') and self.img_resolver:
+            amap = {k.lower(): v for k, v in attrs if k and v}
+            src = amap.get('src') or amap.get('xlink:href') or amap.get('href') or ''
+            alt = amap.get('alt') or ''
+            resolved = self.img_resolver(src)
+            if resolved:
+                self._flush()
+                self.blocks.append({
+                    'non_para': True,
+                    'tag': 'figure',
+                    'html': (
+                        f'<figure class="epub-fig">'
+                        f'<img class="epub-img" loading="lazy" src="{resolved}" '
+                        f'alt="{html.escape(alt, quote=True)}" />'
+                        f'</figure>'
+                    ),
+                    'text': '',
+                })
             return
         if t in self.BLOCK_TAGS:
             self._flush()
@@ -246,21 +267,35 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
                 pass
 
         # 4. Parse spine chapters
+        names_lower = {n.lower(): n for n in names}
         for idref in spine_ids:
             item = manifest.get(idref)
             if not item or item['href'] not in names:
                 continue
             if 'xhtml' not in item['media_type'] and 'html' not in item['media_type'] and not item['href'].lower().endswith(('.xhtml', '.html', '.htm')):
                 continue
+            ch_dir = posixpath.dirname(item['href'])
+
+            def _resolve_epub_img(raw_src, _dir=ch_dir):
+                s = (raw_src or '').strip()
+                if not s or s.startswith(('http://', 'https://', 'data:', '#')):
+                    return None
+                s = urllib.parse.unquote(s.split('#', 1)[0].split('?', 1)[0])
+                cand = posixpath.normpath(posixpath.join(_dir, s)).lstrip('/')
+                hit = cand if cand in names else names_lower.get(cand.lower())
+                if not hit:
+                    return None
+                return f'/api/books/{book_id}/epub_res?path=' + urllib.parse.quote(hit, safe='/')
+
             raw_html = _read_text_auto(zf.read(item['href']))
-            parser = _ChapterHTMLSanitizer()
+            parser = _ChapterHTMLSanitizer(img_resolver=_resolve_epub_img)
             parser.feed(raw_html)
             blocks = parser.finalize()
             if not blocks:
                 continue
             ch_title = toc_labels.get(item['href'])
             if not ch_title:
-                first_h = next((b['text'] for b in blocks if b['tag'] in ('h1', 'h2', 'h3')), None)
+                first_h = next((b['text'] for b in blocks if b['tag'] in ('h1', 'h2', 'h3') and b.get('text')), None)
                 ch_title = first_h[:60] if first_h else f'第 {len(chapters) + 1} 节'
             ch_html, paras = _blocks_to_html_and_paras(blocks)
             chapters.append({

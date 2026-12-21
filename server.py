@@ -4,6 +4,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import edge_tts
 from parsers import parse_book, parse_pdf_chapter
 
-APP_VERSION = '1.0.1'
+APP_VERSION = '1.0.2'
 GITHUB_REPO = 'QingHong258/aura-reader'
 
 if getattr(sys, 'frozen', False):
@@ -80,6 +81,40 @@ _init_storage()
 _LOCK = threading.Lock()
 _PARSED_CACHE = OrderedDict()  # book_id -> parsed dict (LRU, max 3 books)
 _PARSED_CACHE_MAX = 3
+_CLIENTS = {}          # client_id -> last_ping_monotonic
+_HAS_SEEN_CLIENT = False
+_LAST_BYE_TS = 0.0
+
+
+def client_ping(cid: str):
+    global _HAS_SEEN_CLIENT
+    now = time.monotonic()
+    with _LOCK:
+        _HAS_SEEN_CLIENT = True
+        _CLIENTS[cid or 'default'] = now
+
+
+def client_bye(cid: str):
+    global _LAST_BYE_TS
+    now = time.monotonic()
+    with _LOCK:
+        _CLIENTS.pop(cid or 'default', None)
+        _LAST_BYE_TS = now
+
+
+def should_auto_exit(grace_sec: float = 6.0, stale_sec: float = 45.0) -> bool:
+    now = time.monotonic()
+    with _LOCK:
+        if not _HAS_SEEN_CLIENT:
+            return False
+        expired = [k for k, ts in _CLIENTS.items() if now - ts > stale_sec]
+        for k in expired:
+            del _CLIENTS[k]
+        if _CLIENTS:
+            return False
+        if _LAST_BYE_TS > 0:
+            return (now - _LAST_BYE_TS) >= grace_sec
+        return True
 
 
 def _cache_put_parsed(bid: str, parsed: dict):
@@ -137,9 +172,79 @@ def _get_highlights():
     return _load_json(HIGHLIGHTS_FILE, {'items': []})
 
 
+def _default_secrets_file() -> str:
+    override = os.environ.get('AURA_SECRETS_FILE')
+    if override:
+        return os.path.abspath(override)
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+        return os.path.join(base, 'AuraReader', 'secrets.json')
+    return os.path.join(os.path.expanduser('~'), '.config', 'aura-reader', 'secrets.json')
+
+
+SECRETS_FILE = _default_secrets_file()
+
+
+def _mask_api_key(key: str) -> str:
+    k = (key or '').strip()
+    if not k:
+        return ''
+    if len(k) <= 8:
+        return '****'
+    return f'{k[:4]}…{k[-4:]}'
+
+
+def _save_secrets(data: dict):
+    os.makedirs(os.path.dirname(SECRETS_FILE), exist_ok=True)
+    _save_json(SECRETS_FILE, data)
+    try:
+        os.chmod(SECRETS_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def _get_api_key() -> str:
+    sec = _load_json(SECRETS_FILE, {})
+    key = (sec.get('aiApiKey') or '').strip()
+    if key:
+        return key
+    # Seamless one-time migration from legacy settings.json inside DATA_DIR
+    raw_cfg = _load_json(SETTINGS_FILE, {})
+    legacy = (raw_cfg.get('aiApiKey') or '').strip()
+    if legacy:
+        _save_secrets({'aiApiKey': legacy})
+        raw_cfg.pop('aiApiKey', None)
+        _save_json(SETTINGS_FILE, raw_cfg)
+        return legacy
+    return ''
+
+
+def _set_api_key(key: str):
+    k = (key or '').strip()
+    if k:
+        _save_secrets({'aiApiKey': k})
+    else:
+        _save_secrets({})
+
+
 def _get_settings():
     s = dict(DEFAULT_SETTINGS)
-    s.update(_load_json(SETTINGS_FILE, {}))
+    raw = _load_json(SETTINGS_FILE, {})
+    # Never leak legacy plaintext aiApiKey from settings.json back to settings dict
+    raw_legacy = raw.pop('aiApiKey', None)
+    if raw_legacy and not (_load_json(SECRETS_FILE, {}).get('aiApiKey') or '').strip():
+        _save_secrets({'aiApiKey': str(raw_legacy).strip()})
+        _save_json(SETTINGS_FILE, raw)
+    s.update(raw)
+    s['aiApiKey'] = _get_api_key()
+    return s
+
+
+def _get_public_settings():
+    s = _get_settings()
+    api_key = s.pop('aiApiKey', '') or ''
+    s['hasApiKey'] = bool(api_key.strip())
+    s['aiApiKeyMask'] = _mask_api_key(api_key)
     return s
 
 
@@ -249,20 +354,35 @@ def _render_pdf_page(book_meta, page_idx: int, scale: float = 1.6) -> str:
 
 def _pick_folder_dialog(initial_dir: str) -> str:
     tmp_out = os.path.join(DATA_DIR, f'_pick_{uuid.uuid4().hex[:8]}.txt')
-    code = (
-        "import sys, tkinter as tk; from tkinter import filedialog; "
-        "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
-        "p = filedialog.askdirectory(initialdir=sys.argv[1], title='选择灵光阅读数据目录'); "
-        "r.destroy(); "
-        "open(sys.argv[2], 'w', encoding='utf-8').write(p or '')"
-    )
     init_d = initial_dir if os.path.isdir(initial_dir) else ROOT
     try:
-        if getattr(sys, 'frozen', False):
-            cmd = [sys.executable, '--pick-dir', init_d, tmp_out]
+        if os.name == 'nt':
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                "$d.Description = '选择灵光阅读数据目录'; "
+                "$d.UseDescriptionForTitle = $true; "
+                "$d.SelectedPath = $env:AURA_PICK_INIT; "
+                "$owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; "
+                "$res = if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath } else { '' }; "
+                "$owner.Dispose(); "
+                "[System.IO.File]::WriteAllText($env:AURA_PICK_OUT, $res, [System.Text.UTF8Encoding]::new($false))"
+            )
+            env = dict(os.environ, AURA_PICK_INIT=init_d, AURA_PICK_OUT=tmp_out)
+            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+            subprocess.run(
+                ['powershell', '-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-Command', ps_script],
+                env=env, creationflags=flags, timeout=180,
+            )
         else:
-            cmd = [sys.executable, '-c', code, init_d, tmp_out]
-        subprocess.run(cmd, timeout=180)
+            code = (
+                "import sys, tkinter as tk; from tkinter import filedialog; "
+                "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+                "p = filedialog.askdirectory(initialdir=sys.argv[1], title='选择灵光阅读数据目录'); "
+                "r.destroy(); "
+                "open(sys.argv[2], 'w', encoding='utf-8').write(p or '')"
+            )
+            subprocess.run([sys.executable, '-c', code, init_d, tmp_out], timeout=180)
         if os.path.isfile(tmp_out):
             with open(tmp_out, 'r', encoding='utf-8') as f:
                 return f.read().strip()
@@ -385,15 +505,23 @@ def _export_annotated_pdf_bytes(book_meta) -> bytes:
     fp = os.path.join(BOOKS_DIR, book_meta['filename'])
     ink = _get_pdf_ink(book_meta['id']).get('pages', {})
     with pymupdf.open(fp) as doc:
+        orig_page_count = len(doc)
+        overflow_notes = []
+        base_w, base_h = 595.0, 842.0
+        sorted_pages = []
         for p_key, pdata in ink.items():
             try:
                 pno = int(p_key)
             except ValueError:
                 continue
-            if pno < 0 or pno >= len(doc) or not isinstance(pdata, dict):
-                continue
+            if 0 <= pno < orig_page_count and isinstance(pdata, dict):
+                sorted_pages.append((pno, pdata))
+        sorted_pages.sort(key=lambda item: item[0])
+
+        for pno, pdata in sorted_pages:
             page = doc[pno]
             pw, ph = page.rect.width, page.rect.height
+            base_w, base_h = max(base_w, pw), max(base_h, ph)
 
             # Burn freehand strokes as crisp vector paths
             for st in pdata.get('strokes', []):
@@ -408,7 +536,7 @@ def _export_annotated_pdf_bytes(book_meta) -> bytes:
                 shape.finish(color=color, width=width, lineCap=1, lineJoin=1)
                 shape.commit()
 
-            # Burn free-floating text notes (supports Chinese via china-s font)
+            # Burn free-floating text notes (expand from anchor & shrink-to-fit; spill to appendix if still too long)
             for tb in pdata.get('texts', []):
                 txt = (tb.get('text') or '').strip()
                 if not txt:
@@ -417,17 +545,67 @@ def _export_annotated_pdf_bytes(book_meta) -> bytes:
                 y = max(0.0, min(0.95, float(tb.get('y', 0.1)))) * ph
                 color = _hex_to_rgb_norm(tb.get('color', '#e0455a'))
                 fs = max(8.0, min(28.0, float(tb.get('size', 0.02)) * pw))
-                rect = pymupdf.Rect(x, y, min(pw - 8, x + max(180.0, pw * 0.42)), min(ph - 8, y + ph * 0.35))
                 has_cjk = any(ord(ch) > 127 for ch in txt)
-                try:
-                    page.insert_textbox(
-                        rect, txt,
-                        fontsize=fs,
-                        fontname='china-s' if has_cjk else 'helv',
-                        color=color,
-                    )
-                except Exception:
-                    page.insert_text(pymupdf.Point(x, y + fs), txt, fontsize=fs, color=color)
+                fname = 'china-s' if has_cjk else 'helv'
+
+                candidates = [
+                    (pymupdf.Rect(x, y, min(pw - 8, x + max(180.0, pw * 0.42)), min(ph - 8, y + ph * 0.35)), fs),
+                    (pymupdf.Rect(x, y, max(x + 40, pw - 12), max(y + 20, ph - 12)), fs),
+                ]
+                for scale in (0.85, 0.72, 0.6):
+                    nfs = max(7.0, round(fs * scale, 1))
+                    candidates.append((pymupdf.Rect(x, y, max(x + 40, pw - 12), max(y + 20, ph - 12)), nfs))
+
+                placed = False
+                for rect, try_fs in candidates:
+                    if rect.width < 24 or rect.height < 12:
+                        continue
+                    try:
+                        rc = page.insert_textbox(rect, txt, fontsize=try_fs, fontname=fname, color=color)
+                        if rc >= 0:
+                            placed = True
+                            break
+                    except Exception:
+                        continue
+
+                if not placed:
+                    # Keep a pointer at the original anchor and spill full text onto a clean appendix page
+                    marker = '[批注过长，全文见文末]'
+                    try:
+                        page.insert_text(
+                            pymupdf.Point(min(x, max(12, pw - 130)), max(14, min(y + 10, ph - 12))),
+                            marker, fontsize=8.0, fontname='china-s', color=color,
+                        )
+                    except Exception:
+                        pass
+                    overflow_notes.append((pno + 1, txt, color))
+
+        if overflow_notes:
+            app_w, app_h = max(420.0, base_w), max(595.0, base_h)
+            margin = 36.0
+            for src_pno, full_txt, color in overflow_notes:
+                remaining = f'【第 {src_pno} 页 · 完整批注】\n{full_txt}'
+                while remaining:
+                    apage = doc.new_page(width=app_w, height=app_h)
+                    arect = pymupdf.Rect(margin, margin, app_w - margin, app_h - margin)
+                    rc = apage.insert_textbox(arect, remaining, fontsize=10.5, fontname='china-s', color=color)
+                    if rc >= 0:
+                        break
+                    # Chunk long text safely across multiple appendix pages
+                    lo, hi = 1, len(remaining)
+                    best = 1
+                    while lo <= hi:
+                        mid = (lo + hi) // 2
+                        test_p = doc.new_page(width=app_w, height=app_h)
+                        trc = test_p.insert_textbox(arect, remaining[:mid], fontsize=10.5, fontname='china-s', color=color)
+                        doc.delete_page(len(doc) - 1)
+                        if trc >= 0:
+                            best = mid
+                            lo = mid + 1
+                        else:
+                            hi = mid - 1
+                    apage.insert_textbox(arect, remaining[:best], fontsize=10.5, fontname='china-s', color=color)
+                    remaining = remaining[best:].lstrip()
 
         return doc.tobytes(garbage=2, deflate=True)
 
@@ -583,7 +761,29 @@ class ReaderHandler(BaseHTTPRequestHandler):
         except Exception:
             return False
 
+    def _check_local_origin(self) -> bool:
+        allowed = {'127.0.0.1', 'localhost', '::1', '[::1]'}
+        host_hdr = (self.headers.get('Host') or '').strip()
+        if host_hdr:
+            parsed_host = urllib.parse.urlparse('//' + host_hdr).hostname or ''
+            if parsed_host.lower() not in allowed:
+                self._send_json({'error': 'Forbidden host'}, 403)
+                return False
+        origin = (self.headers.get('Origin') or '').strip()
+        if origin:
+            o = urllib.parse.urlparse(origin)
+            if o.scheme not in ('http', 'https') or (o.hostname or '').lower() not in allowed:
+                self._send_json({'error': 'Forbidden origin'}, 403)
+                return False
+        sec_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+        if sec_site == 'cross-site':
+            self._send_json({'error': 'Forbidden cross-site request'}, 403)
+            return False
+        return True
+
     def do_GET(self):
+        if not self._check_local_origin():
+            return
         parsed_url = urllib.parse.urlparse(self.path)
         p = parsed_url.path
         qs = urllib.parse.parse_qs(parsed_url.query)
@@ -608,7 +808,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
             return self._send_json({'books': _get_library().get('books', [])})
 
         if p == '/api/settings':
-            s = _get_settings()
+            s = _get_public_settings()
             return self._send_json({'settings': s, 'voices': TTS_VOICES})
 
         if p == '/api/storage':
@@ -678,6 +878,35 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 return
             except Exception as e:
                 return self._send_json({'error': f'导出批注 PDF 失败：{e}'}, 500)
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/epub_res$', p)
+        if m:
+            bid = m.group(1)
+            rel_path = posixpath.normpath((qs.get('path', [''])[0] or '').lstrip('/'))
+            if not rel_path or rel_path.startswith('..') or rel_path == '.':
+                return self._send_json({'error': '无效资源路径'}, 400)
+            lib = _get_library().get('books', [])
+            meta = next((b for b in lib if b['id'] == bid), None)
+            if not meta or meta.get('format') != 'EPUB':
+                return self._send_json({'error': 'EPUB 书籍不存在'}, 404)
+            fp = os.path.join(BOOKS_DIR, meta['filename'])
+            try:
+                import zipfile
+                with zipfile.ZipFile(fp, 'r') as zf:
+                    data = zf.read(rel_path)
+                ctype, _ = mimetypes.guess_type(rel_path)
+                ctype = ctype or 'application/octet-stream'
+                self.send_response(200)
+                self.send_header('Content-Type', ctype)
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'private, max-age=86400')
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            except KeyError:
+                return self._send_json({'error': '图片不存在'}, 404)
+            except Exception as e:
+                return self._send_json({'error': f'读取插图失败：{e}'}, 500)
 
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_page/(\d+)$', p)
         if m:
@@ -773,8 +1002,20 @@ class ReaderHandler(BaseHTTPRequestHandler):
         return self._send_json({'error': 'Not found'}, 404)
 
     def do_POST(self):
+        if not self._check_local_origin():
+            return
         parsed_url = urllib.parse.urlparse(self.path)
         p = parsed_url.path
+
+        if p == '/api/ping':
+            body = self._read_json()
+            client_ping(str(body.get('cid') or 'default'))
+            return self._send_json({'ok': True})
+
+        if p == '/api/bye':
+            body = self._read_json()
+            client_bye(str(body.get('cid') or 'default'))
+            return self._send_json({'ok': True})
 
         if p == '/api/books/upload':
             try:
@@ -881,11 +1122,18 @@ class ReaderHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             with _LOCK:
                 cur = _get_settings()
+                cur.pop('aiApiKey', None)
                 for k in DEFAULT_SETTINGS:
+                    if k == 'aiApiKey':
+                        continue
                     if k in body:
                         cur[k] = body[k]
                 _save_json(SETTINGS_FILE, cur)
-            return self._send_json({'settings': cur})
+                if body.get('clearApiKey'):
+                    _set_api_key('')
+                elif 'aiApiKey' in body and str(body.get('aiApiKey') or '').strip():
+                    _set_api_key(str(body.get('aiApiKey')).strip())
+            return self._send_json({'settings': _get_public_settings()})
 
         if p == '/api/ai/chat':
             try:
@@ -1019,6 +1267,8 @@ class ReaderHandler(BaseHTTPRequestHandler):
         return self._send_json({'error': 'Not found'}, 404)
 
     def do_PATCH(self):
+        if not self._check_local_origin():
+            return
         p = urllib.parse.urlparse(self.path).path
 
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)$', p)
@@ -1055,6 +1305,8 @@ class ReaderHandler(BaseHTTPRequestHandler):
         return self._send_json({'error': 'Not found'}, 404)
 
     def do_DELETE(self):
+        if not self._check_local_origin():
+            return
         p = urllib.parse.urlparse(self.path).path
 
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)$', p)
@@ -1106,7 +1358,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    port = int(os.environ.get('QINGYE_PORT', '17865'))
+    port = int(os.environ.get('AURA_PORT', '17865'))
     server = ThreadingHTTPServer(('127.0.0.1', port), ReaderHandler)
     print(f'AuraReader running at http://127.0.0.1:{port}', flush=True)
     server.serve_forever()

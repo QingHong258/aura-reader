@@ -8,22 +8,6 @@ import urllib.request
 import webbrowser
 
 
-def _handle_pick_dir():
-    import tkinter as tk
-    from tkinter import filedialog
-
-    init_d = sys.argv[2] if len(sys.argv) > 2 else os.getcwd()
-    out_file = sys.argv[3] if len(sys.argv) > 3 else ''
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes('-topmost', True)
-    chosen = filedialog.askdirectory(initialdir=init_d, title='选择灵光阅读数据目录') or ''
-    root.destroy()
-    if out_file:
-        with open(out_file, 'w', encoding='utf-8') as f:
-            f.write(chosen)
-
-
 def _is_reader_running(port: int) -> bool:
     try:
         with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/library', timeout=0.8) as r:
@@ -61,20 +45,16 @@ def _open_app_window(url: str):
 
 
 def main():
-    if len(sys.argv) >= 2 and sys.argv[1] == '--pick-dir':
-        _handle_pick_dir()
-        return
-
-    preferred = int(os.environ.get('QINGYE_PORT', '17865'))
+    preferred = int(os.environ.get('AURA_PORT', '17865'))
     if _is_reader_running(preferred):
         _open_app_window(f'http://127.0.0.1:{preferred}')
         return
 
-    import server as qy_server
+    import server as aura_server
     from http.server import ThreadingHTTPServer
 
     port = _find_free_port(preferred)
-    httpd = ThreadingHTTPServer(('127.0.0.1', port), qy_server.ReaderHandler)
+    httpd = ThreadingHTTPServer(('127.0.0.1', port), aura_server.ReaderHandler)
     actual_port = httpd.server_address[1]
     url = f'http://127.0.0.1:{actual_port}'
 
@@ -86,6 +66,9 @@ def main():
     try:
         while t.is_alive():
             t.join(timeout=1.0)
+            if aura_server.should_auto_exit():
+                httpd.shutdown()
+                break
     except KeyboardInterrupt:
         httpd.shutdown()
 

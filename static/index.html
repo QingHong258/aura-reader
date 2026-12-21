@@ -82,9 +82,12 @@
     --paper-shadow: 0 2px 20px rgba(0, 0, 0, 0.30);
   }
   html[data-theme="night-ink"] .pdf-orig-img,
-  html[data-theme="night-ink"] .pdf-scan-img {
-    filter: brightness(0.84) contrast(1.04);
+  html[data-theme="night-ink"] .pdf-scan-img,
+  html[data-theme="night-ink"] .epub-img {
+    filter: brightness(0.91) contrast(1.04);
   }
+  .epub-fig { margin: 1.2em auto; text-align: center; }
+  .epub-img { max-width: 100%; height: auto; border-radius: 6px; -webkit-user-drag: none; display: inline-block; }
   html[data-theme="night-ink"] .pdf-orig-card { background: #262930; }
 
   * { box-sizing: border-box; }
@@ -330,17 +333,17 @@
   }
 
   /* Inline highlights */
-  mark.qy-hl {
+  mark.aura-hl {
     color: inherit; padding: 1px 1px; border-radius: 3px; cursor: pointer;
     transition: filter .15s;
   }
-  mark.qy-hl:hover { filter: brightness(0.94); }
-  mark.qy-hl[data-color="amber"] { background: var(--hl-amber); }
-  mark.qy-hl[data-color="sage"] { background: var(--hl-sage); }
-  mark.qy-hl[data-color="blue"] { background: var(--hl-blue); }
-  mark.qy-hl[data-color="red"] { background: var(--hl-red); }
-  mark.qy-hl[data-color="coral"] { background: var(--hl-coral); }
-  mark.qy-hl.has-note { border-bottom: 2px dotted var(--ink-2); }
+  mark.aura-hl:hover { filter: brightness(0.94); }
+  mark.aura-hl[data-color="amber"] { background: var(--hl-amber); }
+  mark.aura-hl[data-color="sage"] { background: var(--hl-sage); }
+  mark.aura-hl[data-color="blue"] { background: var(--hl-blue); }
+  mark.aura-hl[data-color="red"] { background: var(--hl-red); }
+  mark.aura-hl[data-color="coral"] { background: var(--hl-coral); }
+  mark.aura-hl.has-note { border-bottom: 2px dotted var(--ink-2); }
 
   .ch-nav {
     display: flex; justify-content: space-between; margin-top: 44px; padding-top: 20px;
@@ -695,7 +698,8 @@
   .pdf-free-text:hover .ft-del { display: inline-flex; }
   .pdf-free-text .ft-del:hover { background: #d93f52; color: #fff; }
   .pdf-free-editor {
-    position: absolute; z-index: 12; pointer-events: auto; min-width: 150px; max-width: 46%;
+    position: absolute; z-index: 12; pointer-events: auto; min-width: 180px; max-width: 46%;
+    box-sizing: border-box; overflow-y: auto; max-height: 60vh;
     padding: 4px 8px; border-radius: 7px; font-size: 14px; font-weight: 600; line-height: 1.45;
     background: #fffdf8; border: 2px solid var(--accent); outline: none;
     box-shadow: var(--shadow); resize: both;
@@ -758,7 +762,7 @@
     </div>
   </main>
   <footer class="lib-footer">
-    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.1</span> · <button class="link-btn" id="btn-check-update">检查更新</button>
+    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.2</span> · <button class="link-btn" id="btn-check-update">检查更新</button>
   </footer>
 </section>
 
@@ -981,7 +985,7 @@ const state = {
   hlScope: 'book',     // 'book' | 'all'
   hlColorFilter: 'all',
   tocOpen: (() => {
-    const saved = localStorage.getItem('qy_toc_open');
+    const saved = localStorage.getItem('aura_toc_open');
     return saved === null ? window.innerWidth >= 1100 : saved === '1';
   })(),
   drawerTab: null,
@@ -1028,7 +1032,7 @@ const AI_MAX_MESSAGES = 20;
 function loadAiHistory(bookId) {
   if (!bookId) return [];
   try {
-    const raw = localStorage.getItem('qy_ai_chat_' + bookId);
+    const raw = localStorage.getItem('aura_ai_chat_' + bookId);
     const arr = raw ? JSON.parse(raw) : [];
     return Array.isArray(arr) ? arr.slice(-AI_MAX_MESSAGES) : [];
   } catch {
@@ -1040,9 +1044,9 @@ function saveAiHistory(bookId, msgs) {
   try {
     const trimmed = (msgs || []).slice(-AI_MAX_MESSAGES);
     if (!trimmed.length) {
-      localStorage.removeItem('qy_ai_chat_' + bookId);
+      localStorage.removeItem('aura_ai_chat_' + bookId);
     } else {
-      localStorage.setItem('qy_ai_chat_' + bookId, JSON.stringify(trimmed));
+      localStorage.setItem('aura_ai_chat_' + bookId, JSON.stringify(trimmed));
     }
   } catch {}
 }
@@ -1106,12 +1110,16 @@ function applySettings() {
   $('btn-reader-theme').title = `当前：${tm.label}（点击切换）`;
 }
 async function saveSettings(patch) {
-  Object.assign(state.settings, patch);
-  applySettings();
-  await api('/api/settings', {
+  const res = await api('/api/settings', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
-  }).catch(() => {});
+  }).catch(() => null);
+  if (res && res.settings) {
+    state.settings = res.settings;
+  } else {
+    Object.assign(state.settings, patch);
+  }
+  applySettings();
 }
 function toggleTheme() {
   const idx = THEMES.indexOf(state.settings.theme);
@@ -1459,11 +1467,11 @@ function renderPdfDock() {
         <path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/>
       </svg>
     </button>
-    <a class="dock-btn dock-expandable" href="/api/books/${encodeURIComponent(state.currentBook.id)}/export_annotated_pdf" title="导出带批注的新 PDF">
+    <button class="dock-btn dock-expandable" id="btn-export-pdf" title="导出带批注的新 PDF">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
       </svg>
-    </a>
+    </button>
     <div class="dock-sep dock-expandable"></div>
     <button class="dock-btn dock-expandable" id="btn-zoom-in" title="放大页面">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -1531,11 +1539,11 @@ function ensurePageInk(pno) {
 }
 let _pendingInkSave = null;
 function flushPdfInkSave() {
-  if (!_pendingInkSave) return;
+  if (!_pendingInkSave) return Promise.resolve();
   const { bid, payload } = _pendingInkSave;
   _pendingInkSave = null;
   clearTimeout(_inkSaveTimer);
-  api(`/api/books/${encodeURIComponent(bid)}/pdf_ink`, {
+  return api(`/api/books/${encodeURIComponent(bid)}/pdf_ink`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: payload,
   }).catch(() => {});
@@ -1572,6 +1580,17 @@ function bindPdfInkToolbar() {
   });
   $('btn-ink-undo')?.addEventListener('click', undoPdfInk);
   $('btn-ink-redo')?.addEventListener('click', redoPdfInk);
+  $('btn-export-pdf')?.addEventListener('click', async () => {
+    const bid = state.currentBook?.id;
+    if (!bid) return;
+    await flushPdfInkSave();
+    const a = document.createElement('a');
+    a.href = `/api/books/${encodeURIComponent(bid)}/export_annotated_pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('正在生成含批注的 PDF…');
+  });
   const zooms = [0.8, 1, 1.2, 1.5];
   $('btn-zoom-in')?.addEventListener('click', () => {
     const idx = zooms.indexOf(state.pdfZoom);
@@ -1599,6 +1618,9 @@ function undoPdfInk() {
     const idx = pd.texts.findIndex((t) => t.id === last.item.id);
     if (idx !== -1) pd.texts.splice(idx, 1);
     renderPdfPageTexts(last.pageIdx);
+  } else if (last.kind === 'del_text') {
+    pd.texts.push(last.item);
+    renderPdfPageTexts(last.pageIdx);
   } else if (last.kind === 'erase') {
     pd.strokes.push(...last.items);
     renderPdfPageInk(last.pageIdx);
@@ -1615,6 +1637,10 @@ function redoPdfInk() {
     renderPdfPageInk(item.pageIdx);
   } else if (item.kind === 'text') {
     pd.texts.push(item.item);
+    renderPdfPageTexts(item.pageIdx);
+  } else if (item.kind === 'del_text') {
+    const idx = pd.texts.findIndex((t) => t.id === item.item.id);
+    if (idx !== -1) pd.texts.splice(idx, 1);
     renderPdfPageTexts(item.pageIdx);
   } else if (item.kind === 'erase') {
     const rmSet = new Set(item.items);
@@ -1670,12 +1696,14 @@ function renderPdfPageTexts(pno) {
       e.stopPropagation();
       const pd = ensurePageInk(pno);
       pd.texts = pd.texts.filter((x) => x.id !== tb.id);
+      state.pdfInkUndo.push({ pageIdx: pno, kind: 'del_text', item: tb });
+      state.pdfInkRedo = [];
       renderPdfPageTexts(pno);
       scheduleSavePdfInk();
     });
     el.addEventListener('dblclick', (e) => {
       e.stopPropagation();
-      openFreeTextEditor(pno, layer, tb.x, tb.y, tb);
+      openFreeTextEditor(pno, layer, tb.x, tb.y, tb, el);
     });
     el.addEventListener('mousedown', (e) => {
       if (e.target.closest('.ft-del')) return;
@@ -1704,7 +1732,7 @@ function renderPdfPageTexts(pno) {
     layer.appendChild(el);
   }
 }
-function openFreeTextEditor(pno, layer, nx, ny, existing = null) {
+function openFreeTextEditor(pno, layer, nx, ny, existing = null, sourceEl = null) {
   layer.querySelectorAll('.pdf-free-editor').forEach((x) => x.remove());
   const ta = document.createElement('textarea');
   ta.className = 'pdf-free-editor';
@@ -1714,6 +1742,14 @@ function openFreeTextEditor(pno, layer, nx, ny, existing = null) {
   ta.style.top = (ny * 100).toFixed(2) + '%';
   ta.style.color = existing ? (existing.color || state.pdfInkColor) : state.pdfInkColor;
   ta.value = existing ? existing.text : '';
+  if (sourceEl) {
+    ta.style.width = Math.max(180, sourceEl.offsetWidth + 4) + 'px';
+    sourceEl.style.visibility = 'hidden';
+  }
+  const autoResize = () => {
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(54, ta.scrollHeight + 4) + 'px';
+  };
   let done = false;
   const commit = () => {
     if (done) return;
@@ -1736,12 +1772,18 @@ function openFreeTextEditor(pno, layer, nx, ny, existing = null) {
     renderPdfPageTexts(pno);
     scheduleSavePdfInk();
   };
+  ta.addEventListener('input', autoResize);
   ta.addEventListener('blur', commit);
   ta.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { done = true; ta.remove(); }
+    if (e.key === 'Escape') {
+      done = true;
+      ta.remove();
+      if (sourceEl) sourceEl.style.visibility = '';
+    }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
   });
   layer.appendChild(ta);
+  autoResize();
   ta.focus();
 }
 function eraseNearPoint(pno, nx, ny) {
@@ -1978,7 +2020,7 @@ function renderInlineHighlights() {
     if (!pEl) continue;
     wrapQuoteInElement(pEl, h);
   }
-  $('reader-content').querySelectorAll('mark.qy-hl').forEach((m) => {
+  $('reader-content').querySelectorAll('mark.aura-hl').forEach((m) => {
     m.addEventListener('click', (e) => {
       e.stopPropagation();
       const hl = state.highlights.find((x) => x.id === m.dataset.hid);
@@ -2015,7 +2057,7 @@ function wrapQuoteInElement(el, hl) {
     const after = tn.splitText(localEnd);
     const mid = tn.splitText(localStart);
     const mark = document.createElement('mark');
-    mark.className = 'qy-hl' + (hl.note ? ' has-note' : '');
+    mark.className = 'aura-hl' + (hl.note ? ' has-note' : '');
     mark.dataset.color = hl.color || 'amber';
     mark.dataset.hid = hl.id;
     mark.title = hl.note ? `批注：${hl.note}` : COLOR_LABEL[hl.color || 'amber'];
@@ -2316,7 +2358,7 @@ function syncTocDrawer() {
 }
 function toggleToc(force) {
   state.tocOpen = typeof force === 'boolean' ? force : !state.tocOpen;
-  localStorage.setItem('qy_toc_open', state.tocOpen ? '1' : '0');
+  localStorage.setItem('aura_toc_open', state.tocOpen ? '1' : '0');
   syncTocDrawer();
 }
 function renderToc() {
@@ -2560,7 +2602,8 @@ async function renderDrawer() {
       ${state.aiShowConfig ? `
         <div class="ai-config">
           <input id="cfg-url" placeholder="Base URL（如 https://api.openai.com/v1）" value="${escapeHtml(s.aiBaseUrl)}" />
-          <input id="cfg-key" type="password" placeholder="API Key（sk-...）" value="${escapeHtml(s.aiApiKey)}" />
+          <input id="cfg-key" type="password" autocomplete="off" placeholder="${s.hasApiKey ? `已保存（${escapeHtml(s.aiApiKeyMask || '****')}），留空不改` : 'API Key（sk-...）'}" value="" />
+          ${s.hasApiKey ? `<button class="btn" id="cfg-clear-key" style="justify-content:center; padding:4px; font-size:11px;">清除已保存的 API Key</button>` : ''}
           <input id="cfg-model" placeholder="Model（如 gpt-4o-mini / deepseek-chat）" value="${escapeHtml(s.aiModel)}" />
           <button class="btn btn-primary" id="cfg-save" style="justify-content:center; padding:5px;">保存配置</button>
         </div>
@@ -2587,13 +2630,20 @@ async function renderDrawer() {
     `;
     $('btn-ai-cfg').addEventListener('click', () => { state.aiShowConfig = !state.aiShowConfig; renderDrawer(); });
     $('cfg-save')?.addEventListener('click', async () => {
-      await saveSettings({
+      const patch = {
         aiBaseUrl: $('cfg-url').value.trim(),
-        aiApiKey: $('cfg-key').value.trim(),
         aiModel: $('cfg-model').value.trim(),
-      });
+      };
+      const newKey = $('cfg-key').value.trim();
+      if (newKey) patch.aiApiKey = newKey;
+      await saveSettings(patch);
       state.aiShowConfig = false;
-      toast('AI 配置已保存');
+      toast('AI 配置已保存（密钥仅存本机）');
+      renderDrawer();
+    });
+    $('cfg-clear-key')?.addEventListener('click', async () => {
+      await saveSettings({ clearApiKey: true });
+      toast('已清除保存的 API Key');
       renderDrawer();
     });
     $('clr-quote')?.addEventListener('click', () => { state.aiQuote = ''; renderDrawer(); });
@@ -2854,7 +2904,7 @@ $('tts-next').addEventListener('click', () => {
 });
 $('reader-content').addEventListener('click', (e) => {
   if (!$('tts-bar').classList.contains('open')) return;
-  if (e.target.closest('mark.qy-hl')) return;
+  if (e.target.closest('mark.aura-hl')) return;
   if ((window.getSelection()?.toString() || '').trim()) return;
   const pEl = e.target.closest('[data-pidx]');
   if (!pEl) return;
@@ -3100,7 +3150,29 @@ function pickAuraWhisper(forceNext = false) {
 }
 $('aura-whisper')?.addEventListener('click', () => pickAuraWhisper(true));
 
+const AURA_CLIENT_ID = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+function sendClientPing() {
+  fetch('/api/ping', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cid: AURA_CLIENT_ID }),
+  }).catch(() => {});
+}
+window.addEventListener('pagehide', () => {
+  try {
+    if (_pendingInkSave && navigator.sendBeacon) {
+      const { bid, payload } = _pendingInkSave;
+      _pendingInkSave = null;
+      navigator.sendBeacon(`/api/books/${encodeURIComponent(bid)}/pdf_ink`, new Blob([payload], { type: 'application/json' }));
+    }
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon('/api/bye', new Blob([JSON.stringify({ cid: AURA_CLIENT_ID })], { type: 'application/json' }));
+    }
+  } catch {}
+});
+
 async function init() {
+  sendClientPing();
+  setInterval(sendClientPing, 15000);
   pickAuraWhisper(false);
   const sData = await api('/api/settings');
   Object.assign(state.settings, sData.settings || {});
