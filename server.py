@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import edge_tts
 from parsers import parse_book, parse_pdf_chapter
 
-APP_VERSION = '1.0.3'
+APP_VERSION = '1.0.4'
 GITHUB_REPO = 'QingHong258/aura-reader'
 
 if getattr(sys, 'frozen', False):
@@ -41,13 +41,14 @@ COVERS_DIR = os.path.join(DATA_DIR, 'covers')
 TTS_CACHE_DIR = os.path.join(DATA_DIR, 'tts_cache')
 PDF_CACHE_DIR = os.path.join(DATA_DIR, 'pdf_cache')
 PDF_INK_DIR = os.path.join(DATA_DIR, 'pdf_ink')
+BACKUPS_DIR = os.path.join(DATA_DIR, 'backups')
 LIBRARY_FILE = os.path.join(DATA_DIR, 'library.json')
 HIGHLIGHTS_FILE = os.path.join(DATA_DIR, 'highlights.json')
 SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
 
 
 def _apply_data_dir(target_dir: str):
-    global DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR, PDF_INK_DIR
+    global DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR, PDF_INK_DIR, BACKUPS_DIR
     global LIBRARY_FILE, HIGHLIGHTS_FILE, SETTINGS_FILE
     DATA_DIR = os.path.abspath(target_dir)
     BOOKS_DIR = os.path.join(DATA_DIR, 'books')
@@ -55,10 +56,11 @@ def _apply_data_dir(target_dir: str):
     TTS_CACHE_DIR = os.path.join(DATA_DIR, 'tts_cache')
     PDF_CACHE_DIR = os.path.join(DATA_DIR, 'pdf_cache')
     PDF_INK_DIR = os.path.join(DATA_DIR, 'pdf_ink')
+    BACKUPS_DIR = os.path.join(DATA_DIR, 'backups')
     LIBRARY_FILE = os.path.join(DATA_DIR, 'library.json')
     HIGHLIGHTS_FILE = os.path.join(DATA_DIR, 'highlights.json')
     SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
-    for d in (STATIC_DIR, DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR, PDF_INK_DIR):
+    for d in (STATIC_DIR, DATA_DIR, BOOKS_DIR, COVERS_DIR, TTS_CACHE_DIR, PDF_CACHE_DIR, PDF_INK_DIR, BACKUPS_DIR):
         os.makedirs(d, exist_ok=True)
 
 
@@ -122,6 +124,8 @@ _init_storage()
 _LOCK = threading.RLock()
 _PARSED_CACHE = OrderedDict()  # book_id -> parsed dict (LRU, max 3 books)
 _PARSED_CACHE_MAX = 3
+_TEMP_BOOKS = OrderedDict()    # tmp_id -> meta dict (in-memory read-only preview, never copied)
+_TEMP_BOOKS_MAX = 10
 _CLIENTS = {}          # client_id -> last_ping_monotonic
 _HAS_SEEN_CLIENT = False
 _LAST_BYE_TS = 0.0
@@ -241,6 +245,38 @@ def _get_highlights():
     return _load_json(HIGHLIGHTS_FILE, {'items': []})
 
 
+def _save_highlights(data: dict, max_snapshots: int = 10):
+    """Save highlights.json atomically with rolling snapshots and a >50% drop fuse."""
+    if os.path.isfile(HIGHLIGHTS_FILE):
+        try:
+            with open(HIGHLIGHTS_FILE, 'rb') as f:
+                prev_bytes = f.read()
+            prev_obj = json.loads(prev_bytes.decode('utf-8'))
+            old_n = len(prev_obj.get('items') or []) if isinstance(prev_obj, dict) else 0
+            new_n = len(data.get('items') or []) if isinstance(data, dict) else 0
+            os.makedirs(BACKUPS_DIR, exist_ok=True)
+            stamp = time.strftime('%Y%m%d-%H%M%S')
+            uniq = uuid.uuid4().hex[:6]
+            snap = os.path.join(BACKUPS_DIR, f'highlights_{stamp}_{uniq}.json')
+            _atomic_write_bytes(snap, prev_bytes)
+            rolling = sorted(
+                fn for fn in os.listdir(BACKUPS_DIR)
+                if fn.startswith('highlights_') and not fn.startswith('highlights_fuse_') and fn.endswith('.json')
+            )
+            while len(rolling) > max_snapshots:
+                oldest = rolling.pop(0)
+                try:
+                    os.remove(os.path.join(BACKUPS_DIR, oldest))
+                except OSError:
+                    pass
+            if old_n >= 4 and new_n <= old_n * 0.5:
+                fuse = os.path.join(BACKUPS_DIR, f'highlights_fuse_{stamp}_{old_n}to{new_n}_{uniq}.json')
+                _atomic_write_bytes(fuse, prev_bytes)
+        except Exception:
+            pass
+    _atomic_write_json(HIGHLIGHTS_FILE, data, keep_backup=False)
+
+
 def _default_secrets_file() -> str:
     override = os.environ.get('AURA_SECRETS_FILE')
     if override:
@@ -317,13 +353,28 @@ def _get_public_settings():
     return s
 
 
+def _find_book_meta(bid: str):
+    with _LOCK:
+        if bid in _TEMP_BOOKS:
+            return _TEMP_BOOKS[bid]
+    lib = _get_library().get('books', [])
+    return next((b for b in lib if b['id'] == bid), None)
+
+
+def _book_file_path(book_meta) -> str:
+    if book_meta.get('temporary') and book_meta.get('sourcePath'):
+        return book_meta['sourcePath']
+    return os.path.join(BOOKS_DIR, book_meta['filename'])
+
+
 def _get_parsed(book_meta):
     bid = book_meta['id']
     if bid in _PARSED_CACHE:
         _PARSED_CACHE.move_to_end(bid)
         return _PARSED_CACHE[bid]
-    fp = os.path.join(BOOKS_DIR, book_meta['filename'])
-    parsed = parse_book(fp, bid, COVERS_DIR, default_title=book_meta.get('title', ''))
+    fp = _book_file_path(book_meta)
+    covers_target = os.path.join(PDF_CACHE_DIR, '_tmp_covers') if book_meta.get('temporary') else COVERS_DIR
+    parsed = parse_book(fp, bid, covers_target, default_title=book_meta.get('title', ''))
     _cache_put_parsed(bid, parsed)
     return parsed
 
@@ -331,7 +382,7 @@ def _get_parsed(book_meta):
 def _ensure_chapter_loaded(book_meta, book, cidx: int):
     ch = book['chapters'][cidx]
     if ch.get('lazy') and book_meta.get('format') == 'PDF':
-        fp = os.path.join(BOOKS_DIR, book_meta['filename'])
+        fp = _book_file_path(book_meta)
         loaded = parse_pdf_chapter(fp, book_meta['id'], ch, body_size=book.get('bodySize', 11.0))
         book['chapters'][cidx] = loaded
         return loaded
@@ -412,7 +463,7 @@ def _render_pdf_page(book_meta, page_idx: int, scale: float = 1.6) -> str:
     if os.path.isfile(out_path):
         return out_path
 
-    fp = os.path.join(BOOKS_DIR, book_meta['filename'])
+    fp = _book_file_path(book_meta)
     with pymupdf.open(fp) as doc:
         if page_idx < 0 or page_idx >= len(doc):
             raise IndexError('页码超出范围')
@@ -513,7 +564,7 @@ def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = Fal
             raise
 
     with _LOCK:
-        for sub in ('', 'books', 'covers', 'tts_cache', 'pdf_cache', 'pdf_ink'):
+        for sub in ('', 'books', 'covers', 'tts_cache', 'pdf_cache', 'pdf_ink', 'backups'):
             os.makedirs(os.path.join(new_dir, sub) if sub else new_dir, exist_ok=True)
 
         if migrate:
@@ -521,7 +572,7 @@ def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = Fal
                 src_f = os.path.join(old_dir, fname)
                 if os.path.isfile(src_f):
                     shutil.copy2(src_f, os.path.join(new_dir, fname))
-            for sub in ('books', 'covers', 'pdf_ink'):
+            for sub in ('books', 'covers', 'pdf_ink', 'backups'):
                 src_sub = os.path.join(old_dir, sub)
                 dst_sub = os.path.join(new_dir, sub)
                 if os.path.isdir(src_sub):
@@ -547,7 +598,7 @@ def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = Fal
                         os.remove(old_f)
                     except Exception:
                         pass
-            for sub in ('books', 'covers', 'tts_cache', 'pdf_cache', 'pdf_ink'):
+            for sub in ('books', 'covers', 'tts_cache', 'pdf_cache', 'pdf_ink', 'backups'):
                 old_sub = os.path.join(old_dir, sub)
                 if os.path.isdir(old_sub):
                     shutil.rmtree(old_sub, ignore_errors=True)
@@ -947,7 +998,18 @@ def _check_github_update():
         raise RuntimeError(f'无法连接 GitHub（{e}）')
 
 
-def _import_book_file(src_path: str, original_name: str):
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(262144)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _import_book_file(src_path: str, original_name: str, content_hash: str = ''):
     ext = os.path.splitext(original_name)[1].lower()
     if ext not in ('.epub', '.txt', '.md', '.markdown', '.pdf'):
         raise ValueError(f'暂不支持的文件格式：{ext}（当前支持 EPUB / TXT / MD / PDF）')
@@ -979,6 +1041,7 @@ def _import_book_file(src_path: str, original_name: str):
         'progress': {'chapterIdx': 0, 'paraIdx': 0, 'scrollTop': 0, 'percent': 0},
         'addedAt': int(time.time() * 1000),
         'lastReadAt': int(time.time() * 1000),
+        'contentHash': content_hash or _file_sha256(dest_path),
     }
     if parsed.get('pageCount'):
         meta['pageCount'] = parsed['pageCount']
@@ -988,6 +1051,100 @@ def _import_book_file(src_path: str, original_name: str):
         lib['books'].insert(0, meta)
         _save_json(LIBRARY_FILE, lib)
     return meta
+
+
+def _open_temp_book(src_path: str) -> dict:
+    """Open a local file for read-only preview without copying it into data/books."""
+    src = os.path.abspath((src_path or '').strip().strip('"'))
+    if not src or not os.path.isfile(src):
+        raise ValueError('文件不存在')
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in ('.epub', '.txt', '.md', '.markdown', '.pdf'):
+        raise ValueError(f'暂不支持的文件格式：{ext}')
+
+    with _LOCK:
+        for tid, existing in _TEMP_BOOKS.items():
+            if existing.get('sourcePath') == src:
+                _TEMP_BOOKS.move_to_end(tid)
+                return {'book': existing, 'temporary': True}
+
+    tid = 'tmp_' + uuid.uuid4().hex[:10]
+    orig_stem = os.path.splitext(os.path.basename(src))[0].strip()
+    covers_tmp = os.path.join(PDF_CACHE_DIR, '_tmp_covers')
+    parsed = parse_book(src, tid, covers_tmp, default_title=orig_stem)
+    meta = {
+        'id': tid,
+        'title': parsed['title'] or orig_stem,
+        'author': parsed['author'] or '未知作者',
+        'format': parsed['format'],
+        'filename': os.path.basename(src),
+        'sourcePath': src,
+        'temporary': True,
+        'cover': None,
+        'chapterCount': len(parsed['chapters']),
+        'totalChars': sum(c['charCount'] for c in parsed['chapters']),
+        'status': 'unread',
+        'tags': [],
+        'progress': {'chapterIdx': 0, 'paraIdx': 0, 'scrollTop': 0, 'percent': 0},
+    }
+    if parsed.get('pageCount'):
+        meta['pageCount'] = parsed['pageCount']
+    with _LOCK:
+        _TEMP_BOOKS[tid] = meta
+        _TEMP_BOOKS.move_to_end(tid)
+        while len(_TEMP_BOOKS) > _TEMP_BOOKS_MAX:
+            old_id, _ = _TEMP_BOOKS.popitem(last=False)
+            _PARSED_CACHE.pop(old_id, None)
+    _cache_put_parsed(tid, parsed)
+    return {'book': meta, 'temporary': True}
+
+
+def _promote_temp_book(tid: str) -> dict:
+    with _LOCK:
+        tmeta = _TEMP_BOOKS.get(tid)
+    if not tmeta:
+        raise ValueError('临时预览书籍不存在或已失效')
+    src = tmeta.get('sourcePath') or ''
+    res = _import_or_find_local_file(src)
+    with _LOCK:
+        _TEMP_BOOKS.pop(tid, None)
+        _PARSED_CACHE.pop(tid, None)
+    return res
+
+
+def _import_or_find_local_file(src_path: str) -> dict:
+    src = os.path.abspath((src_path or '').strip().strip('"'))
+    if not src or not os.path.isfile(src):
+        raise ValueError('文件不存在')
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in ('.epub', '.txt', '.md', '.markdown', '.pdf'):
+        raise ValueError(f'暂不支持的文件格式：{ext}')
+
+    file_hash = _file_sha256(src)
+    src_size = os.path.getsize(src)
+    with _LOCK:
+        lib = _get_library()
+        changed = False
+        for meta in lib.get('books', []):
+            if meta.get('contentHash') == file_hash:
+                return {'book': meta, 'deduped': True}
+            if not meta.get('contentHash'):
+                existing_fp = os.path.join(BOOKS_DIR, meta.get('filename', ''))
+                if os.path.isfile(existing_fp) and os.path.getsize(existing_fp) == src_size:
+                    try:
+                        eh = _file_sha256(existing_fp)
+                        meta['contentHash'] = eh
+                        changed = True
+                        if eh == file_hash:
+                            _save_json(LIBRARY_FILE, lib)
+                            return {'book': meta, 'deduped': True}
+                    except Exception:
+                        pass
+        if changed:
+            _save_json(LIBRARY_FILE, lib)
+
+    meta = _import_book_file(src, os.path.basename(src), content_hash=file_hash)
+    return {'book': meta, 'deduped': False}
 
 
 class ReaderHandler(BaseHTTPRequestHandler):
@@ -1134,8 +1291,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)$', p)
         if m:
             bid = m.group(1)
-            lib = _get_library().get('books', [])
-            meta = next((b for b in lib if b['id'] == bid), None)
+            meta = _find_book_meta(bid)
             if not meta:
                 return self._send_json({'error': '书籍不存在'}, 404)
             try:
@@ -1147,7 +1303,12 @@ class ReaderHandler(BaseHTTPRequestHandler):
                         item['pageStart'] = c['pageStart']
                         item['pageEnd'] = c['pageEnd']
                     toc.append(item)
-                return self._send_json({'book': meta, 'toc': toc, 'defaultViewMode': book.get('defaultViewMode', 'reflow')})
+                return self._send_json({
+                    'book': meta,
+                    'toc': toc,
+                    'outline': book.get('outline', []),
+                    'defaultViewMode': book.get('defaultViewMode', 'reflow'),
+                })
             except Exception as e:
                 return self._send_json({'error': str(e)}, 500)
 
@@ -1183,11 +1344,10 @@ class ReaderHandler(BaseHTTPRequestHandler):
             rel_path = posixpath.normpath((qs.get('path', [''])[0] or '').lstrip('/'))
             if not rel_path or rel_path.startswith('..') or rel_path == '.':
                 return self._send_json({'error': '无效资源路径'}, 400)
-            lib = _get_library().get('books', [])
-            meta = next((b for b in lib if b['id'] == bid), None)
+            meta = _find_book_meta(bid)
             if not meta or meta.get('format') != 'EPUB':
                 return self._send_json({'error': 'EPUB 书籍不存在'}, 404)
-            fp = os.path.join(BOOKS_DIR, meta['filename'])
+            fp = _book_file_path(meta)
             try:
                 import zipfile
                 with zipfile.ZipFile(fp, 'r') as zf:
@@ -1209,8 +1369,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_page/(\d+)$', p)
         if m:
             bid, pidx = m.group(1), int(m.group(2))
-            lib = _get_library().get('books', [])
-            meta = next((b for b in lib if b['id'] == bid), None)
+            meta = _find_book_meta(bid)
             if not meta or meta.get('format') != 'PDF':
                 return self._send_json({'error': 'PDF 书籍不存在'}, 404)
             try:
@@ -1231,8 +1390,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
             q = (qs.get('q', [''])[0] or '').strip()
             if not q:
                 return self._send_json({'items': []})
-            lib = _get_library().get('books', [])
-            meta = next((b for b in lib if b['id'] == bid), None)
+            meta = _find_book_meta(bid)
             if not meta:
                 return self._send_json({'error': '书籍不存在'}, 404)
             try:
@@ -1242,7 +1400,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 pdf_doc = None
                 if meta.get('format') == 'PDF':
                     import pymupdf
-                    pdf_doc = pymupdf.open(os.path.join(BOOKS_DIR, meta['filename']))
+                    pdf_doc = pymupdf.open(_book_file_path(meta))
                 try:
                     for ch_idx, ch in enumerate(book['chapters']):
                         if ch.get('lazy') and pdf_doc is not None:
@@ -1284,8 +1442,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/chapter/(\d+)$', p)
         if m:
             bid, cidx = m.group(1), int(m.group(2))
-            lib = _get_library().get('books', [])
-            meta = next((b for b in lib if b['id'] == bid), None)
+            meta = _find_book_meta(bid)
             if not meta:
                 return self._send_json({'error': '书籍不存在'}, 404)
             try:
@@ -1322,6 +1479,22 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 return self._send_json({'ok': True, 'deferred': True})
             client_bye(str(body.get('cid') or 'default'))
             return self._send_json({'ok': True})
+
+        if p == '/api/books/open_path':
+            try:
+                body = self._read_json()
+                res = _open_temp_book(str(body.get('path') or ''))
+                return self._send_json(res, 200)
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 400)
+
+        m = re.match(r'^/api/books/(tmp_[a-zA-Z0-9_-]+)/promote$', p)
+        if m:
+            try:
+                res = _promote_temp_book(m.group(1))
+                return self._send_json(res, 200 if res.get('deduped') else 201)
+            except Exception as e:
+                return self._send_json({'error': str(e)}, 400)
 
         if p == '/api/books/upload':
             try:
@@ -1408,7 +1581,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
             with _LOCK:
                 hl = _get_highlights()
                 hl['items'].append(item)
-                _save_json(HIGHLIGHTS_FILE, hl)
+                _save_highlights(hl)
             return self._send_json({'item': item}, 201)
 
         m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_ink$', p)
@@ -1675,7 +1848,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
                         item['paraIdx'] = ranges[0]['paraIdx']
                         item['startOffset'] = ranges[0]['startOffset']
                         item['endOffset'] = ranges[0]['endOffset']
-                _save_json(HIGHLIGHTS_FILE, hl)
+                _save_highlights(hl)
             return self._send_json({'item': item})
 
         return self._send_json({'error': 'Not found'}, 404)
@@ -1699,7 +1872,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 # Remove highlights for this book
                 hl = _get_highlights()
                 hl['items'] = [x for x in hl['items'] if x.get('bookId') != bid]
-                _save_json(HIGHLIGHTS_FILE, hl)
+                _save_highlights(hl)
 
             # Remove files
             _PARSED_CACHE.pop(bid, None)
@@ -1736,7 +1909,7 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 hl = _get_highlights()
                 before = len(hl['items'])
                 hl['items'] = [x for x in hl['items'] if x['id'] != hid]
-                _save_json(HIGHLIGHTS_FILE, hl)
+                _save_highlights(hl)
             if len(hl['items']) == before:
                 return self._send_json({'error': '划线记录不存在'}, 404)
             return self._send_json({'ok': True})

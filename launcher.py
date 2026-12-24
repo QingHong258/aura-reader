@@ -55,10 +55,38 @@ def _open_app_window(url: str):
     webbrowser.open(url)
 
 
+def _pick_cli_book_path() -> str:
+    exts = ('.epub', '.pdf', '.txt', '.md', '.markdown')
+    for arg in sys.argv[1:]:
+        cand = (arg or '').strip().strip('"')
+        if cand and os.path.isfile(cand) and os.path.splitext(cand)[1].lower() in exts:
+            return os.path.abspath(cand)
+    return ''
+
+
+def _open_file_via_api(port: int, file_path: str) -> str:
+    import json
+    try:
+        req = urllib.request.Request(
+            f'http://127.0.0.1:{port}/api/books/open_path',
+            data=json.dumps({'path': file_path}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode('utf-8'))
+            return (data.get('book') or {}).get('id') or ''
+    except Exception:
+        return ''
+
+
 def main():
+    cli_book = _pick_cli_book_path()
     preferred = int(os.environ.get('AURA_PORT', '17865'))
     if _is_reader_running(preferred):
-        _open_app_window(f'http://127.0.0.1:{preferred}')
+        open_id = _open_file_via_api(preferred, cli_book) if cli_book else ''
+        suffix = f'/?open={open_id}' if open_id else ''
+        _open_app_window(f'http://127.0.0.1:{preferred}{suffix}')
         return
 
     import server as aura_server
@@ -67,7 +95,16 @@ def main():
     port = _find_free_port(preferred)
     httpd = ThreadingHTTPServer(('127.0.0.1', port), aura_server.ReaderHandler)
     actual_port = httpd.server_address[1]
-    url = f'http://127.0.0.1:{actual_port}'
+
+    open_id = ''
+    if cli_book:
+        try:
+            res = aura_server._open_temp_book(cli_book)
+            open_id = (res.get('book') or {}).get('id') or ''
+        except Exception:
+            open_id = ''
+    suffix = f'/?open={open_id}' if open_id else ''
+    url = f'http://127.0.0.1:{actual_port}{suffix}'
 
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()

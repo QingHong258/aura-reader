@@ -426,13 +426,24 @@
   .drawer-body { flex: 1; overflow-y: auto; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
 
   .toc-item {
-    display: flex; justify-content: space-between; align-items: center; gap: 8px;
-    padding: 9px 11px; border-radius: 9px; font-size: 13px; text-align: left;
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    padding: 8px 10px; border-radius: 9px; font-size: 13px; text-align: left;
     color: var(--ink-2); width: 100%;
   }
   .toc-item:hover { background: var(--bg-soft); color: var(--ink); }
   .toc-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .toc-item span:last-child { font-size: 11px; color: var(--ink-3); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .toc-node-row { display: flex; align-items: center; width: 100%; }
+  .toc-caret {
+    width: 24px; height: 26px; flex-shrink: 0; border-radius: 6px;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--ink-2); transition: transform .14s, background .14s, color .14s;
+  }
+  .toc-caret:hover { background: var(--bg-soft); color: var(--accent); }
+  .toc-caret.collapsed svg { transform: rotate(-90deg); }
+  .toc-caret svg { width: 15px; height: 15px; transition: transform .14s; }
+  .toc-caret-spacer { width: 20px; flex-shrink: 0; }
+  .toc-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #ch-indicator, #tts-status, .toc-count, .pdf-side-pill { font-variant-numeric: tabular-nums; }
 
   /* Highlight cards */
@@ -741,6 +752,12 @@
     background: #fffdf8; border: 2px solid var(--accent); outline: none;
     box-shadow: var(--shadow); resize: both;
   }
+  body.temp-preview #sel-pop .swatch,
+  body.temp-preview #sel-pop .pop-sep,
+  body.temp-preview #pop-note,
+  body.temp-preview #trans-note,
+  body.temp-preview .pdf-side-pill,
+  body.temp-preview [data-drawer="highlights"] { display: none !important; }
   .link-btn {
     color: var(--ink-3); text-decoration: underline; text-underline-offset: 3px;
     font-size: 12px; padding: 0 2px;
@@ -799,7 +816,7 @@
     </div>
   </main>
   <footer class="lib-footer">
-    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.3</span> · <button class="link-btn" id="btn-whats-new">更新内容</button> · <button class="link-btn" id="btn-check-update">检查更新</button>
+    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.4</span> · <button class="link-btn" id="btn-whats-new">更新内容</button> · <button class="link-btn" id="btn-check-update">检查更新</button>
   </footer>
 </section>
 
@@ -813,6 +830,7 @@
     </div>
     <div class="reader-top-right">
       <button type="button" id="ink-save-state" class="ink-save-state" hidden aria-live="polite"></button>
+      <button class="btn btn-primary" id="btn-promote-temp" style="display:none; padding:4px 11px; font-size:12px;" title="收进书库以启用划线、批注与进度保存">导入书库</button>
       <button class="btn-icon" id="btn-global-save" title="保存阅读进度与批注 (Ctrl+S)" aria-label="保存" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
@@ -1063,6 +1081,9 @@ const state = {
   openTabs: [],        // [{ id, title, chapterIdx, scrollTop, pdfViewMode }], max 5
   currentBook: null,
   toc: [],
+  outline: [],
+  tocCollapsed: new Set(),
+  activeOutlineId: '',
   chapter: null,
   highlights: [],      // current book highlights
   allHighlights: [],   // for "全部书" view
@@ -1082,6 +1103,8 @@ const state = {
   pdfViewMode: 'reflow', // 'reflow' | 'original'
   pdfZoom: 1,
   pdfInk: { pages: {} }, // { [pageIdx]: { strokes: [], texts: [] } }
+  pdfInkStatus: 'idle',  // 'idle' | 'loading' | 'ready' | 'error'
+  pdfInkLoadError: '',
   pdfInkRevs: {},        // { [pageIdx]: server revision }
   pdfInkBase: {},        // { [pageIdx]: last ACKed page snapshot } for 3-way merge
   pdfInkTool: 'view',    // 'view' | 'pen' | 'eraser' | 'text'
@@ -1439,13 +1462,36 @@ async function openBook(bookId, jump = null) {
   if (seq !== _openBookSeq) return;
   state.currentBook = data.book;
   state.toc = data.toc || [];
+  state.outline = data.outline || [];
+  state.tocCollapsed = new Set();
+  state.activeOutlineId = '';
+  if (state.outline.length) {
+    let totalNodes = 0;
+    const countNodes = (arr) => { for (const n of arr) { totalNodes++; if (n.children?.length) countNodes(n.children); } };
+    countNodes(state.outline);
+    if (totalNodes > 25) {
+      const collapseAll = (arr) => {
+        for (const n of arr) {
+          if (n.children?.length) {
+            state.tocCollapsed.add(n.id);
+            collapseAll(n.children);
+          }
+        }
+      };
+      collapseAll(state.outline);
+    }
+  }
   state.aiMessages = loadAiHistory(bookId);
   state.aiQuote = '';
   state.bookSearchQuery = '';
   state.bookSearchResults = null;
   if ($('book-search-input')) $('book-search-input').value = '';
   if ($('btn-clear-book-search')) $('btn-clear-book-search').style.display = 'none';
-  const hlData = await api(`/api/highlights?book_id=${encodeURIComponent(bookId)}`);
+  const isTemp = !!state.currentBook.temporary;
+  document.body.classList.toggle('temp-preview', isTemp);
+  if ($('btn-promote-temp')) $('btn-promote-temp').style.display = isTemp ? 'inline-flex' : 'none';
+  if (isTemp && state.drawerTab === 'highlights') closeDrawer();
+  const hlData = isTemp ? { items: [] } : await api(`/api/highlights?book_id=${encodeURIComponent(bookId)}`);
   if (seq !== _openBookSeq) return;
   state.highlights = hlData.items || [];
   state.pdfInk = { pages: {} };
@@ -1458,24 +1504,11 @@ async function openBook(bookId, jump = null) {
   state.pdfInkTool = 'view';
   state.pdfInkUndo = [];
   state.pdfInkRedo = [];
+  state.pdfInkStatus = (!isTemp && state.currentBook.format === 'PDF') ? 'loading' : 'ready';
+  state.pdfInkLoadError = '';
   updateInkSaveUI();
-  if (state.currentBook.format === 'PDF') {
-    api(`/api/books/${encodeURIComponent(bookId)}/pdf_ink`)
-      .then((d) => {
-        if (state.currentBook?.id === bookId) {
-          state.pdfInkRevs = (d && d._revs) ? d._revs : {};
-          state.pdfInk = d && d.pages ? { pages: d.pages } : { pages: {} };
-          state.pdfInkBase = {};
-          for (const [pno, page] of Object.entries(state.pdfInk.pages)) {
-            state.pdfInkBase[pno] = JSON.stringify({
-              strokes: page.strokes || [], texts: page.texts || [],
-            });
-          }
-          if (state.pdfViewMode === 'original') renderAllPdfInkLayers();
-          updateInkSaveUI();
-        }
-      })
-      .catch((e) => toast('读取批注失败：' + e.message, 5000));
+  if (!isTemp && state.currentBook.format === 'PDF') {
+    loadPdfInkForBook(bookId);
   }
 
   let savedPdfMode = '';
@@ -1518,7 +1551,7 @@ async function openBook(bookId, jump = null) {
     : (savedScroll > 0 ? { scrollTop: savedScroll } : null);
   await loadChapter(Math.min(targetCh, Math.max(0, state.toc.length - 1)), effectiveJump);
   if (state.drawerTab === 'ai') renderDrawer();
-  if (state.currentBook.status === 'unread') {
+  if (!isTemp && state.currentBook.status === 'unread') {
     api(`/api/books/${bookId}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'reading', lastReadAt: Date.now() }),
@@ -1539,7 +1572,7 @@ function syncPdfModeBtn() {
 function renderPdfDock() {
   const dock = $('pdf-dock');
   if (!dock) return;
-  const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original' && typeof state.chapter?.pageStart === 'number';
+  const isPdfOrig = !state.currentBook?.temporary && state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original' && typeof state.chapter?.pageStart === 'number';
   dock.classList.toggle('open', isPdfOrig);
   dock.classList.toggle('collapsed', !!state.pdfDockCollapsed);
   if (!isPdfOrig) { dock.innerHTML = ''; updateInkSaveUI(); return; }
@@ -1620,7 +1653,7 @@ function renderChapterContent() {
   if (!state.chapter) return;
   const paper = $('reader-paper');
   const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original' && typeof state.chapter.pageStart === 'number';
-  if (isPdfOrig || _inkHasPending()) {
+  if (isPdfOrig) {
     paper.classList.add('pdf-orig-mode');
     paper.style.setProperty('--pdf-zoom', String(state.pdfZoom || 1));
     const pStart = state.chapter.pageStart;
@@ -1729,6 +1762,94 @@ function mergeInkPages(base, local, server) {
   }
   return { strokes, texts };
 }
+function loadPdfInkForBook(bookId) {
+  state.pdfInkStatus = 'loading';
+  state.pdfInkLoadError = '';
+  updateInkSaveUI();
+  return api(`/api/books/${encodeURIComponent(bookId)}/pdf_ink`)
+    .then((d) => {
+      if (state.currentBook?.id !== bookId) return;
+      state.pdfInkRevs = (d && d._revs) ? d._revs : {};
+      state.pdfInk = d && d.pages ? { pages: d.pages } : { pages: {} };
+      state.pdfInkBase = {};
+      for (const [pno, page] of Object.entries(state.pdfInk.pages)) {
+        state.pdfInkBase[pno] = JSON.stringify({
+          strokes: page.strokes || [], texts: page.texts || [],
+        });
+      }
+      state.pdfInkStatus = 'ready';
+      state.pdfInkLoadError = '';
+      if (state.pdfViewMode === 'original') renderAllPdfInkLayers();
+      updateInkSaveUI();
+    })
+    .catch((e) => {
+      if (state.currentBook?.id !== bookId) return;
+      state.pdfInkStatus = 'error';
+      state.pdfInkLoadError = e?.message || '读取失败';
+      state.pdfInkTool = 'view';
+      renderPdfDock();
+      updateInkSaveUI();
+      toast('读取旧批注失败，已暂锁编辑，请点顶栏重试', 5000);
+    });
+}
+function ensurePdfInkReady() {
+  if (state.currentBook?.format !== 'PDF') return true;
+  if (state.pdfInkStatus === 'ready') return true;
+  if (state.pdfInkStatus === 'error') {
+    toast('旧批注加载失败，请先点击顶栏「批注加载失败 · 点击重载」', 4000);
+  } else {
+    toast('正在加载原有批注，请稍候…', 2000);
+  }
+  return false;
+}
+function simplifyStrokePoints(points, eps = 0.0006) {
+  if (!Array.isArray(points) || points.length <= 2) {
+    return (points || []).map((p) => [Math.round(p[0] * 10000) / 10000, Math.round(p[1] * 10000) / 10000]);
+  }
+  const n = points.length;
+  const keep = new Uint8Array(n);
+  keep[0] = 1;
+  keep[n - 1] = 1;
+  const stack = [[0, n - 1]];
+  const eps2 = eps * eps;
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    if (b - a <= 1) continue;
+    const ax = points[a][0], ay = points[a][1];
+    const bx = points[b][0], by = points[b][1];
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let maxD2 = -1, idx = -1;
+    for (let i = a + 1; i < b; i++) {
+      const px = points[i][0], py = points[i][1];
+      let d2;
+      if (len2 <= 1e-12) {
+        d2 = (px - ax) * (px - ax) + (py - ay) * (py - ay);
+      } else {
+        const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+        const qx = ax + t * dx, qy = ay + t * dy;
+        d2 = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+      }
+      if (d2 > maxD2) { maxD2 = d2; idx = i; }
+    }
+    if (maxD2 > eps2 && idx !== -1) {
+      keep[idx] = 1;
+      stack.push([a, idx], [idx, b]);
+    }
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (!keep[i]) continue;
+    const x = Math.round(points[i][0] * 10000) / 10000;
+    const y = Math.round(points[i][1] * 10000) / 10000;
+    const prev = out[out.length - 1];
+    if (!prev || prev[0] !== x || prev[1] !== y) out.push([x, y]);
+  }
+  return out.length >= 2 ? out : [
+    [Math.round(points[0][0] * 10000) / 10000, Math.round(points[0][1] * 10000) / 10000],
+    [Math.round(points[n - 1][0] * 10000) / 10000, Math.round(points[n - 1][1] * 10000) / 10000],
+  ];
+}
 function _inkHasPending() {
   return [..._inkJobs.values()].some((j) => j.dirty || j.running || !!j.error);
 }
@@ -1746,9 +1867,34 @@ function updateInkSaveUI() {
     if (globalBtn) globalBtn.hidden = true;
     return;
   }
+  if (state.currentBook.temporary) {
+    status.textContent = '只读预览';
+    status.title = '临时只读预览，未复制到书库；点击「导入书库」可启用批注与进度保存';
+    status.classList.remove('saved', 'saving', 'error');
+    status.classList.add('saved');
+    status.disabled = true;
+    if (globalBtn) globalBtn.hidden = true;
+    return;
+  }
   status.classList.remove('saved', 'saving', 'error');
   if (isPdfOrig || _inkHasPending()) {
     if (globalBtn) globalBtn.hidden = false;
+    if (isPdfOrig && state.pdfInkStatus === 'loading') {
+      status.textContent = '加载批注中…';
+      status.title = '正在读取原有批注，加载完成后即可落笔';
+      status.classList.add('saving');
+      status.disabled = true;
+      if (globalBtn) { globalBtn.disabled = true; globalBtn.classList.remove('save-dirty', 'save-error'); }
+      return;
+    }
+    if (isPdfOrig && state.pdfInkStatus === 'error') {
+      status.textContent = '批注加载失败 · 点击重载';
+      status.title = `旧批注读取失败：${state.pdfInkLoadError}（点击重试）`;
+      status.classList.add('error');
+      status.disabled = false;
+      if (globalBtn) { globalBtn.disabled = true; globalBtn.classList.remove('save-dirty', 'save-error'); }
+      return;
+    }
     const jobs = [..._inkJobs.values()];
     const failed = jobs.find((j) => j.error);
     const running = jobs.some((j) => j.running);
@@ -1990,10 +2136,14 @@ async function manualSaveInk() {
   return ok;
 }
 async function manualSaveAll() {
+  if (!state.currentBook) return false;
+  if (state.currentBook.temporary) {
+    toast('当前为只读预览，点「导入书库」后可保存');
+    return false;
+  }
   const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original'
     && typeof state.chapter?.pageStart === 'number';
   if (isPdfOrig) return manualSaveInk();
-  if (!state.currentBook) return false;
   if (_inkHasPending()) {
     const inkOk = await manualSaveInk();
     if (!inkOk) return false;
@@ -2086,7 +2236,9 @@ function bindPdfInkToolbar() {
   });
   dock.querySelectorAll('[data-ink-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.pdfInkTool = btn.dataset.inkTool;
+      const nextTool = btn.dataset.inkTool;
+      if (nextTool !== 'view' && !ensurePdfInkReady()) return;
+      state.pdfInkTool = nextTool;
       dock.querySelectorAll('[data-ink-tool]').forEach((b) => b.classList.toggle('active', b.dataset.inkTool === state.pdfInkTool));
       $('reader-content').querySelectorAll('.pdf-orig-card').forEach((c) => {
         c.classList.remove('tool-view', 'tool-pen', 'tool-eraser', 'tool-text');
@@ -2370,6 +2522,7 @@ function setupPdfInkPages() {
     };
     canvas.addEventListener('pointerdown', (e) => {
       if (state.pdfInkTool !== 'pen' && state.pdfInkTool !== 'eraser') return;
+      if (!ensurePdfInkReady()) return;
       e.preventDefault();
       canvas.setPointerCapture(e.pointerId);
       drawing = true;
@@ -2378,6 +2531,7 @@ function setupPdfInkPages() {
         eraseNearPoint(pno, pt[0], pt[1]);
       } else {
         const pd = ensurePageInk(pno);
+        if (canvas.width < 10 || canvas.height < 10) renderPdfPageInk(pno);
         curStroke = {
           id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           color: state.pdfInkColor, width: state.pdfInkWidth, points: [pt],
@@ -2395,7 +2549,21 @@ function setupPdfInkPages() {
         const last = curStroke.points[curStroke.points.length - 1];
         if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 0.0025) {
           curStroke.points.push(pt);
-          renderPdfPageInk(pno);
+          // Incremental O(1) segment draw: avoids redrawing all existing strokes per move
+          const ctx = canvas.getContext('2d');
+          const cw = canvas.width, ch = canvas.height;
+          if (cw > 0 && ch > 0) {
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = curStroke.color || '#e0455a';
+            ctx.lineWidth = Math.max(1.5, (curStroke.width || 0.0032) * cw);
+            ctx.beginPath();
+            ctx.moveTo(last[0] * cw, last[1] * ch);
+            ctx.lineTo(pt[0] * cw, pt[1] * ch);
+            ctx.stroke();
+            ctx.restore();
+          }
         }
       }
     });
@@ -2408,6 +2576,7 @@ function setupPdfInkPages() {
           pd.strokes.pop();
           state.pdfInkUndo.pop();
         } else {
+          curStroke.points = simplifyStrokePoints(curStroke.points);
           state.pdfInkRedo = [];
           renderPdfPageInk(pno);
           scheduleSavePdfInk(pno);
@@ -2420,6 +2589,7 @@ function setupPdfInkPages() {
 
     layer.addEventListener('click', (e) => {
       if (state.pdfInkTool !== 'text' || e.target !== layer) return;
+      if (!ensurePdfInkReady()) return;
       const r = layer.getBoundingClientRect();
       const nx = Math.max(0.01, Math.min(0.85, (e.clientX - r.left) / Math.max(1, r.width)));
       const ny = Math.max(0.01, Math.min(0.90, (e.clientY - r.top) / Math.max(1, r.height)));
@@ -2460,6 +2630,19 @@ function bindPageNoteButtons() {
   });
 }
 
+function scrollToTargetPage(pno) {
+  const root = $('reader-content');
+  const el = state.pdfViewMode === 'original'
+    ? root.querySelector(`[data-ink-page="${pno}"]`)
+    : (root.querySelector(`[data-page="${pno}"]`) || root.querySelector(`[data-scan-page="${pno}"]`));
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('jump-flash');
+    void el.offsetWidth;
+    el.classList.add('jump-flash');
+  }
+}
+
 function scrollToTargetPara(paraIdx) {
   let el = null;
   if (paraIdx < 0) {
@@ -2490,6 +2673,7 @@ $('btn-pdf-mode').addEventListener('click', () => {
 
 async function loadChapter(idx, jump = null) {
   stopTTS();
+  if (!(jump && jump.fromOutline)) state.activeOutlineId = '';
   const data = await api(`/api/books/${state.currentBook.id}/chapter/${idx}`);
   state.chapter = data.chapter;
   $('reader-ch-title').textContent = state.chapter.title;
@@ -2505,7 +2689,9 @@ async function loadChapter(idx, jump = null) {
   renderChapterContent();
 
   const sc = $('reader-scroll');
-  if (jump && typeof jump.paraIdx === 'number') {
+  if (jump && typeof jump.pageIdx === 'number') {
+    requestAnimationFrame(() => scrollToTargetPage(jump.pageIdx));
+  } else if (jump && typeof jump.paraIdx === 'number') {
     scrollToTargetPara(jump.paraIdx);
   } else if (jump && typeof jump.scrollTop === 'number') {
     requestAnimationFrame(() => { sc.scrollTop = jump.scrollTop; });
@@ -2519,7 +2705,7 @@ async function loadChapter(idx, jump = null) {
 }
 
 function saveProgress(chIdx, scrollTop, { quiet = true } = {}) {
-  if (!state.currentBook || !state.toc.length) return;
+  if (!state.currentBook || state.currentBook.temporary || !state.toc.length) return Promise.resolve({ ok: true });
   const pct = Math.min(100, Math.round(((chIdx + 1) / state.toc.length) * 100));
   const st = typeof scrollTop === 'number' ? Math.max(0, Math.round(scrollTop)) : Math.max(0, Math.round($('reader-scroll').scrollTop));
   const prog = { chapterIdx: chIdx, scrollTop: st, percent: pct, updatedAt: Date.now() };
@@ -3173,18 +3359,71 @@ function renderToc() {
     return;
   }
 
-  body.innerHTML = state.toc.map((c) => `
-    <button class="toc-item ${state.chapter?.idx === c.idx ? 'active' : ''}" data-go-ch="${c.idx}">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.title)}</span>
-      <span>${typeof c.pageStart === 'number' ? 'P.' + (c.pageStart + 1) : Math.max(1, Math.round(c.charCount / 100) / 10) + 'k'}</span>
-    </button>
-  `).join('');
-  body.querySelectorAll('[data-go-ch]').forEach((b) => {
-    b.addEventListener('click', () => {
-      loadChapter(parseInt(b.dataset.goCh, 10));
-      if (window.innerWidth <= 900) toggleToc(false);
+  if (state.outline && state.outline.length) {
+    const caretSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+    const renderNodes = (nodes, depth = 0) => nodes.map((nd) => {
+      const hasKids = Array.isArray(nd.children) && nd.children.length > 0;
+      const collapsed = hasKids && state.tocCollapsed.has(nd.id);
+      const isAct = state.activeOutlineId
+        ? state.activeOutlineId === nd.id
+        : (state.chapter?.idx === nd.chapterIdx && (typeof nd.pageIdx !== 'number' || state.chapter?.pageStart === nd.pageIdx));
+      const padLeft = Math.min(4, depth) * 14;
+      const metaLabel = typeof nd.pageIdx === 'number' ? `P.${nd.pageIdx + 1}` : '';
+      return `
+        <div class="toc-node">
+          <div class="toc-node-row" style="padding-left:${padLeft}px;">
+            ${hasKids
+              ? `<button class="toc-caret ${collapsed ? 'collapsed' : ''}" data-toc-toggle="${escapeHtml(nd.id)}" title="${collapsed ? '展开子目录' : '收起子目录'}">${caretSvg}</button>`
+              : '<span class="toc-caret-spacer"></span>'}
+            <button class="toc-item ${isAct ? 'active' : ''}" data-go-ch="${nd.chapterIdx}" data-outline-id="${escapeHtml(nd.id)}" ${typeof nd.pageIdx === 'number' ? `data-go-page="${nd.pageIdx}"` : ''}>
+              <span class="toc-item-label" title="${escapeHtml(nd.title)}">${escapeHtml(nd.title)}</span>
+              ${metaLabel ? `<span>${metaLabel}</span>` : ''}
+            </button>
+          </div>
+          ${hasKids && !collapsed ? renderNodes(nd.children, depth + 1) : ''}
+        </div>
+      `;
+    }).join('');
+    body.innerHTML = renderNodes(state.outline, 0);
+    body.querySelectorAll('[data-toc-toggle]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.tocToggle;
+        if (state.tocCollapsed.has(id)) state.tocCollapsed.delete(id);
+        else state.tocCollapsed.add(id);
+        renderToc();
+      });
     });
-  });
+    body.querySelectorAll('[data-go-ch]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const ch = parseInt(b.dataset.goCh, 10);
+        const hasPage = b.dataset.goPage !== undefined && b.dataset.goPage !== '';
+        const pno = hasPage ? parseInt(b.dataset.goPage, 10) : null;
+        state.activeOutlineId = b.dataset.outlineId || '';
+        if (state.chapter?.idx === ch && pno !== null) {
+          scrollToTargetPage(pno);
+          renderToc();
+        } else {
+          await loadChapter(ch, pno !== null ? { pageIdx: pno, fromOutline: true } : { fromOutline: true });
+        }
+        if (window.innerWidth <= 900) toggleToc(false);
+      });
+    });
+  } else {
+    body.innerHTML = state.toc.map((c) => `
+      <button class="toc-item ${state.chapter?.idx === c.idx ? 'active' : ''}" data-go-ch="${c.idx}">
+        <span class="toc-item-label">${escapeHtml(c.title)}</span>
+        <span>${typeof c.pageStart === 'number' ? 'P.' + (c.pageStart + 1) : Math.max(1, Math.round(c.charCount / 100) / 10) + 'k'}</span>
+      </button>
+    `).join('');
+    body.querySelectorAll('[data-go-ch]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.activeOutlineId = '';
+        loadChapter(parseInt(b.dataset.goCh, 10));
+        if (window.innerWidth <= 900) toggleToc(false);
+      });
+    });
+  }
   if (state.tocOpen) {
     const activeEl = body.querySelector('.toc-item.active');
     if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
@@ -3712,6 +3951,7 @@ $('btn-back').addEventListener('click', async () => {
   closeTransPop();
   $('reader-view').style.display = 'none';
   $('library-view').style.display = 'flex';
+  document.body.classList.remove('temp-preview');
   loadLibrary();
 });
 $('btn-prev-ch').addEventListener('click', () => { if (state.chapter?.idx > 0) loadChapter(state.chapter.idx - 1); });
@@ -3960,12 +4200,26 @@ function pickAuraWhisper(forceNext = false) {
 }
 $('aura-whisper')?.addEventListener('click', () => pickAuraWhisper(true));
 $('ink-save-state')?.addEventListener('click', () => {
+  if (state.currentBook?.format === 'PDF' && state.pdfInkStatus === 'error') {
+    loadPdfInkForBook(state.currentBook.id);
+    return;
+  }
   manualSaveAll();
 });
 $('btn-global-save')?.addEventListener('click', manualSaveAll);
 
-let _appCurrentVersion = '1.0.3';
+let _appCurrentVersion = '1.0.4';
 const AURA_WHATS_NEW = [
+  {
+    version: '1.0.4',
+    title: '多级目录、顺滑手写与零复制预览',
+    items: [
+      '保留 PDF 与 EPUB 多级可折叠目录树，点击子书签可直接精准滚到目标页。',
+      '支持直接打开本地电子书（可设为默认打开方式）：零复制只读预览，喜欢时点顶栏「导入书库」一键收藏。',
+      '单页手写改为增量绘制，画几百笔依然丝滑跟手；新笔画自动精简点数，批注体积缩小一半以上。',
+      '打开 PDF 时等待旧批注加载完成再开放落笔，防止刚开书抢画覆盖；划线记录新增滚动备份与骤减保护。',
+    ],
+  },
   {
     version: '1.0.3',
     title: '批注保存更安心，划线更顺手',
@@ -4066,6 +4320,30 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 
+$('btn-promote-temp')?.addEventListener('click', async () => {
+  const cur = state.currentBook;
+  if (!cur || !cur.temporary) return;
+  const btn = $('btn-promote-temp');
+  const chIdx = state.chapter?.idx || 0;
+  const scTop = $('reader-scroll').scrollTop || 0;
+  const viewMode = state.pdfViewMode;
+  btn.disabled = true;
+  btn.textContent = '导入中…';
+  try {
+    const res = await api(`/api/books/${encodeURIComponent(cur.id)}/promote`, { method: 'POST' });
+    const realBook = res.book;
+    state.openTabs = state.openTabs.filter((t) => t.id !== cur.id);
+    await loadLibrary();
+    await openBook(realBook.id, { chapterIdx: chIdx, scrollTop: scTop, pdfViewMode: viewMode });
+    toast(res.deduped ? '书库中已有此书，已切换到书库版本' : '已导入书库，现可划线与批注');
+  } catch (e) {
+    toast('导入失败：' + e.message, 4000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '导入书库';
+  }
+});
+
 async function init() {
   sendClientPing();
   setInterval(sendClientPing, 15000);
@@ -4078,6 +4356,13 @@ async function init() {
   $('tts-rate').value = state.settings.ttsRate || '+0%';
   applySettings();
   await loadLibrary();
+  const openParam = new URLSearchParams(location.search).get('open');
+  if (openParam) {
+    try { history.replaceState({}, '', '/'); } catch {}
+    if (openParam.startsWith('tmp_') || state.books.some((b) => b.id === openParam)) {
+      openBook(openParam);
+    }
+  }
   let currentVersion = '';
   try {
     const storageInfo = await api('/api/storage');
@@ -4085,7 +4370,7 @@ async function init() {
     _appCurrentVersion = currentVersion.replace(/^v/i, '');
     if (currentVersion && $('app-ver-label')) $('app-ver-label').textContent = currentVersion;
   } catch {}
-  if (currentVersion) {
+  if (currentVersion && !openParam) {
     const seenVersion = state.settings.seenWhatsNewVersion || '';
     if (!seenVersion || _compareVersion(currentVersion, seenVersion) > 0) {
       // Let the library paint first, then appear like a quiet release letter.

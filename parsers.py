@@ -226,29 +226,46 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
                 cf.write(zf.read(cover_item['href']))
             cover_file = cover_name
 
-        # 3. Map TOC labels (href -> label)
+        # 3. Map TOC labels (href -> label) and preserve multi-level NCX outline tree
         toc_labels = {}
+        raw_epub_outline = []
         ncx_item = next((i for i in manifest.values() if 'ncx' in i['media_type'] or i['href'].lower().endswith('.ncx')), None)
         if ncx_item and ncx_item['href'] in names:
             try:
                 ncx_dir = posixpath.dirname(ncx_item['href'])
                 ncx_root = ET.fromstring(zf.read(ncx_item['href']))
-                for np_el in ncx_root.iter():
-                    if _strip_ns(np_el.tag) != 'navPoint':
-                        continue
-                    label_txt = None
-                    src_href = None
-                    for ch in np_el:
-                        ct = _strip_ns(ch.tag)
-                        if ct == 'navLabel':
-                            for t_el in ch.iter():
-                                if _strip_ns(t_el.tag) == 'text' and t_el.text and t_el.text.strip():
-                                    label_txt = t_el.text.strip()
-                                    break
-                        elif ct == 'content' and ch.attrib.get('src'):
-                            src_href = posixpath.normpath(posixpath.join(ncx_dir, ch.attrib['src'].split('#', 1)[0]))
-                    if src_href and label_txt and src_href not in toc_labels:
-                        toc_labels[src_href] = label_txt
+
+                def _walk_navpoints(parent_el, depth=1):
+                    out_nodes = []
+                    for el in parent_el:
+                        if _strip_ns(el.tag) != 'navPoint':
+                            continue
+                        label_txt = None
+                        src_href = None
+                        for ch in el:
+                            ct = _strip_ns(ch.tag)
+                            if ct == 'navLabel':
+                                for t_el in ch.iter():
+                                    if _strip_ns(t_el.tag) == 'text' and t_el.text and t_el.text.strip():
+                                        label_txt = _clean_ws(t_el.text)
+                                        break
+                            elif ct == 'content' and ch.attrib.get('src'):
+                                src_href = posixpath.normpath(posixpath.join(ncx_dir, ch.attrib['src'].split('#', 1)[0]))
+                        if src_href and label_txt and src_href not in toc_labels:
+                            toc_labels[src_href] = label_txt
+                        children = _walk_navpoints(el, depth + 1)
+                        if label_txt and (src_href or children):
+                            out_nodes.append({
+                                'title': label_txt[:100],
+                                'href': src_href or '',
+                                'level': depth,
+                                'children': children,
+                            })
+                    return out_nodes
+
+                nav_map = next((el for el in ncx_root if _strip_ns(el.tag) == 'navMap'), None)
+                if nav_map is not None:
+                    raw_epub_outline = _walk_navpoints(nav_map, 1)
             except Exception:
                 pass
 
@@ -268,6 +285,7 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
 
         # 4. Parse spine chapters
         names_lower = {n.lower(): n for n in names}
+        href_to_ch_idx = {}
         for idref in spine_ids:
             item = manifest.get(idref)
             if not item or item['href'] not in names:
@@ -298,8 +316,10 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
                 first_h = next((b['text'] for b in blocks if b['tag'] in ('h1', 'h2', 'h3') and b.get('text')), None)
                 ch_title = first_h[:60] if first_h else f'第 {len(chapters) + 1} 节'
             ch_html, paras = _blocks_to_html_and_paras(blocks)
+            ch_idx = len(chapters)
+            href_to_ch_idx[item['href']] = ch_idx
             chapters.append({
-                'idx': len(chapters),
+                'idx': ch_idx,
                 'title': ch_title,
                 'html': ch_html,
                 'paras': paras,
@@ -309,12 +329,39 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
     if not chapters:
         raise ValueError('未能从 EPUB 中提取到可读正文内容')
 
+    # Map EPUB outline tree to chapter indices
+    _oid = [0]
+    def _bind_epub_outline(nodes):
+        bound = []
+        for nd in nodes:
+            children = _bind_epub_outline(nd.get('children') or [])
+            cidx = href_to_ch_idx.get(nd.get('href', ''))
+            if cidx is None and children:
+                cidx = children[0]['chapterIdx']
+            if cidx is None:
+                continue
+            _oid[0] += 1
+            bound.append({
+                'id': f'e{_oid[0]}',
+                'title': nd['title'],
+                'level': nd['level'],
+                'chapterIdx': cidx,
+                'children': children,
+            })
+        return bound
+
+    epub_outline = _bind_epub_outline(raw_epub_outline)
+    has_nested = any(n['children'] for n in epub_outline)
+    if not has_nested:
+        epub_outline = []
+
     return {
         'title': title,
         'author': author,
         'format': 'EPUB',
         'cover': cover_file,
         'chapters': chapters,
+        'outline': epub_outline,
     }
 
 
@@ -859,6 +906,32 @@ def parse_pdf(file_path: str, book_id: str, covers_dir: str, default_title: str 
                 'lazy': True,
             })
 
+        # Build multi-level outline tree decoupled from 20-page lazy chunks
+        def _owner_chapter(pno: int) -> int:
+            for c in chapters:
+                if c['pageStart'] <= pno <= c['pageEnd']:
+                    return c['idx']
+            return 0
+
+        pdf_outline = []
+        stack = []  # list of (level, node)
+        for i, (lvl, lbl, p0_idx) in enumerate(valid_toc):
+            node = {
+                'id': f'p{i + 1}',
+                'title': lbl[:100],
+                'level': max(1, int(lvl)),
+                'pageIdx': p0_idx,
+                'chapterIdx': _owner_chapter(p0_idx),
+                'children': [],
+            }
+            while stack and stack[-1][0] >= node['level']:
+                stack.pop()
+            if stack:
+                stack[-1][1]['children'].append(node)
+            else:
+                pdf_outline.append(node)
+            stack.append((node['level'], node))
+
     if not chapters:
         raise ValueError('未能从 PDF 中提取到可读内容')
 
@@ -871,6 +944,7 @@ def parse_pdf(file_path: str, book_id: str, covers_dir: str, default_title: str 
         'bodySize': body_size,
         'defaultViewMode': default_view_mode,
         'chapters': chapters,
+        'outline': pdf_outline,
     }
 
 

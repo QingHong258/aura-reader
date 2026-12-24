@@ -139,6 +139,38 @@ def test_end_to_end():
             assert r.read().startswith(b'\xff\xd8\xff')
         print('[PASS] PDF upload, lazy chapter, scan fallback, search & JPEG render')
 
+        # 3b. Temporary read-only preview (open_path) + one-click promote to library
+        fresh_txt = os.path.join(tmp_root, '临时 预览 演示.txt')
+        with open(fresh_txt, 'w', encoding='utf-8') as tf:
+            tf.write('第一章 预览\n\n这是一段不复制进书库的只读预览正文。')
+        before_lib = len(json.loads(urllib.request.urlopen(base + '/api/library').read().decode('utf-8'))['books'])
+        oreq1 = urllib.request.Request(
+            base + '/api/books/open_path',
+            data=json.dumps({'path': fresh_txt}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urllib.request.urlopen(oreq1) as or1:
+            od1 = json.loads(or1.read().decode('utf-8'))
+        tid = od1['book']['id']
+        assert od1.get('temporary') is True and tid.startswith('tmp_')
+        # Must NOT touch library.json
+        after_temp_lib = len(json.loads(urllib.request.urlopen(base + '/api/library').read().decode('utf-8'))['books'])
+        assert after_temp_lib == before_lib
+        # Reading chapter from temp book works directly from sourcePath
+        with urllib.request.urlopen(f'{base}/api/books/{tid}/chapter/0') as tr:
+            tch = json.loads(tr.read().decode('utf-8'))['chapter']
+        assert '不复制进书库' in tch['html']
+        # Promote into real library
+        preq = urllib.request.Request(f'{base}/api/books/{tid}/promote', data=b'{}', headers={'Content-Type': 'application/json'}, method='POST')
+        with urllib.request.urlopen(preq) as pr:
+            assert pr.status == 201
+            pd = json.loads(pr.read().decode('utf-8'))
+        assert pd.get('deduped') is False and not pd['book']['id'].startswith('tmp_')
+        after_promote_lib = len(json.loads(urllib.request.urlopen(base + '/api/library').read().decode('utf-8'))['books'])
+        assert after_promote_lib == before_lib + 1
+        print('[PASS] Temp read-only preview (zero copy) & one-click promote to library')
+
         # 4. 3-color highlights, page note & Markdown export
         for color, pidx, quote, note in [
             ('blue', 0, 'Aura', '核心概念'),
@@ -352,8 +384,37 @@ def test_auto_exit_policy():
     print('[PASS] Explicit-goodbye auto-exit, stale-heartbeat safety & reopen revival handshake')
 
 
+def test_highlights_snapshots_and_fuse():
+    import server as srv
+    tmp_root = tempfile.mkdtemp(prefix='aura_hl_fuse_')
+    orig_data_dir = srv.DATA_DIR
+    try:
+        srv._apply_data_dir(os.path.join(tmp_root, 'data'))
+        # Seed 6 items
+        srv._save_highlights({'items': [{'id': f'h{i}'} for i in range(6)]})
+        # Perform 12 minor updates -> rolling snapshots must stay <= 10, no fuse triggered
+        for step in range(12):
+            srv._save_highlights({'items': [{'id': f'h{i}', 'v': step} for i in range(6)]})
+        snaps = [fn for fn in os.listdir(srv.BACKUPS_DIR) if fn.startswith('highlights_') and not fn.startswith('highlights_fuse_')]
+        fuses = [fn for fn in os.listdir(srv.BACKUPS_DIR) if fn.startswith('highlights_fuse_')]
+        assert len(snaps) == 10, f'Expected 10 rolling snapshots, got {len(snaps)}'
+        assert len(fuses) == 0, f'Unexpected fuse snapshot: {fuses}'
+        # Now drop from 6 items to 2 items (>50% drop) -> fuse must trigger
+        srv._save_highlights({'items': [{'id': 'h0'}, {'id': 'h1'}]})
+        fuses = [fn for fn in os.listdir(srv.BACKUPS_DIR) if fn.startswith('highlights_fuse_')]
+        assert len(fuses) == 1, f'Expected 1 fuse snapshot, got {len(fuses)}'
+        with open(os.path.join(srv.BACKUPS_DIR, fuses[0]), 'r', encoding='utf-8') as f:
+            saved = json.load(f)
+        assert len(saved['items']) == 6
+        print('[PASS] Highlights rolling snapshots (max 10) & >50% drop fuse')
+    finally:
+        srv._apply_data_dir(orig_data_dir)
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 if __name__ == '__main__':
     test_dom_ids()
     test_auto_exit_policy()
+    test_highlights_snapshots_and_fuse()
     test_end_to_end()
     print('ALL SMOKE TESTS PASSED')
