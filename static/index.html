@@ -258,6 +258,25 @@
   .reader-title { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .reader-top-right { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
   .top-sep { width: 1px; height: 16px; background: var(--line); margin: 0 5px; flex-shrink: 0; }
+  .ink-save-state {
+    display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px;
+    border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap;
+    color: var(--ink-3); background: var(--bg-soft); border: 1px solid var(--line);
+    cursor: default;
+  }
+  .ink-save-state[hidden] { display: none; }
+  .ink-save-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .ink-save-state.saved { color: #2f8f62; }
+  .ink-save-state.saving { color: #a97816; }
+  .ink-save-state.error { color: #c83e4d; background: rgba(200, 62, 77, 0.09); border-color: rgba(200, 62, 77, 0.35); }
+  .ink-save-state.error:not(:disabled) { cursor: pointer; }
+  .dock-btn:disabled { opacity: 0.42; cursor: default; }
+  .save-dirty { color: var(--accent-ink) !important; background: var(--accent) !important; box-shadow: 0 3px 10px rgba(0,0,0,.16); }
+  .save-error { color: #fff !important; background: #d93f52 !important; }
+  #btn-global-save { color: var(--accent); }
+  #btn-global-save[hidden] { display: none; }
+  #btn-global-save:disabled { opacity: 0.42; cursor: default; }
+  #btn-global-save svg { width: 19px; height: 19px; display: block; }
 
   /* Multi-book Tab Bar */
   .book-tabs-bar {
@@ -436,6 +455,12 @@
   .hl-actions { display: flex; gap: 6px; }
   .hl-actions button { font-size: 11px; color: var(--ink-3); padding: 2px 6px; border-radius: 5px; }
   .hl-actions button:hover { background: var(--bg-soft); color: var(--ink); }
+  .hl-actions .hl-delete-btn {
+    width: 24px; height: 22px; padding: 2px; display: inline-flex;
+    align-items: center; justify-content: center; color: var(--ink-3);
+  }
+  .hl-actions .hl-delete-btn svg { width: 14px; height: 14px; display: block; }
+  .hl-actions .hl-delete-btn:hover { color: #c83e4d; background: rgba(200, 62, 77, 0.10); }
 
   /* AI chat */
   .ai-config {
@@ -543,12 +568,24 @@
     background: rgba(20, 18, 15, 0.35); align-items: center; justify-content: center; padding: 16px;
   }
   .modal-mask.open { display: flex; }
+  #delete-hl-modal { z-index: 460; }
   .modal {
     width: 100%; max-width: 440px; background: var(--bg-elev);
     border: 1px solid var(--line); border-radius: 16px; padding: 20px;
     box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px;
   }
   .modal h4 { margin: 0; font-size: 15px; }
+  .whats-new-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .whats-new-badge {
+    padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    color: var(--accent); background: var(--accent-soft); border: 1px solid var(--line);
+  }
+  .whats-new-body { max-height: min(56vh, 520px); overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+  .whats-new-release { display: flex; flex-direction: column; gap: 7px; }
+  .whats-new-release-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+  .whats-new-list { margin: 0; padding-left: 19px; color: var(--ink-2); font-size: 13px; line-height: 1.8; }
+  .whats-new-list li::marker { color: var(--accent); }
+  .whats-new-tip { font-size: 12px; color: var(--ink-3); }
   .modal textarea {
     width: 100%; min-height: 90px; padding: 10px; border-radius: 10px;
     border: 1px solid var(--line); background: var(--bg); font-size: 13px; outline: none;
@@ -762,7 +799,7 @@
     </div>
   </main>
   <footer class="lib-footer">
-    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.2</span> · <button class="link-btn" id="btn-check-update">检查更新</button>
+    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.3</span> · <button class="link-btn" id="btn-whats-new">更新内容</button> · <button class="link-btn" id="btn-check-update">检查更新</button>
   </footer>
 </section>
 
@@ -775,6 +812,12 @@
       <span id="reader-book-title" class="reader-title"></span>
     </div>
     <div class="reader-top-right">
+      <button type="button" id="ink-save-state" class="ink-save-state" hidden aria-live="polite"></button>
+      <button class="btn-icon" id="btn-global-save" title="保存阅读进度与批注 (Ctrl+S)" aria-label="保存" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
+        </svg>
+      </button>
       <button class="btn-icon" id="btn-pdf-mode" style="display:none;" title="在文本重排与原版 PDF 页面间切换">原版页</button>
       <button class="btn-icon" id="btn-toggle-tts" title="语音朗读">朗读</button>
       <button class="btn-icon" id="btn-reader-theme" title="切换阅读皮肤">皮肤</button>
@@ -850,6 +893,46 @@
     </div>
   </div>
   <div class="trans-body" id="trans-body"></div>
+</div>
+
+<!-- What's New Modal -->
+<div class="modal-mask" id="whats-new-modal" role="dialog" aria-modal="true" aria-labelledby="whats-new-title">
+  <div class="modal" style="max-width:560px;">
+    <div class="whats-new-head">
+      <h4 id="whats-new-title">灵光阅读 · 更新内容</h4>
+      <span class="whats-new-badge" id="whats-new-version"></span>
+    </div>
+    <div class="whats-new-body" id="whats-new-body"></div>
+    <div class="modal-foot">
+      <span class="whats-new-tip" id="whats-new-tip" style="flex:1;"></span>
+      <button class="btn btn-primary" id="whats-new-close">知道了</button>
+    </div>
+  </div>
+</div>
+
+<!-- Unsaved PDF Ink Modal -->
+<div class="modal-mask" id="unsaved-ink-modal" role="dialog" aria-modal="true" aria-labelledby="unsaved-ink-title">
+  <div class="modal">
+    <h4 id="unsaved-ink-title">有未保存的批注</h4>
+    <p id="unsaved-ink-desc" style="margin:0; font-size:13px; line-height:1.8; color:var(--ink-2);"></p>
+    <div class="modal-foot" style="justify-content:flex-end; flex-wrap:wrap;">
+      <button class="btn" id="unsaved-ink-cancel">取消</button>
+      <button class="btn btn-danger" id="unsaved-ink-discard">不保存</button>
+      <button class="btn btn-primary" id="unsaved-ink-save">保存并继续</button>
+    </div>
+  </div>
+</div>
+
+<!-- Delete Highlight Modal -->
+<div class="modal-mask" id="delete-hl-modal" role="dialog" aria-modal="true" aria-labelledby="delete-hl-title">
+  <div class="modal" style="max-width:430px;">
+    <h4 id="delete-hl-title">删除这条划线与批注？</h4>
+    <div id="delete-hl-quote" class="hl-quote" style="max-height:96px; overflow:hidden;"></div>
+    <div class="modal-foot" style="justify-content:flex-end; gap:8px;">
+      <button class="btn" id="delete-hl-cancel">取消</button>
+      <button class="btn btn-danger" id="delete-hl-confirm" style="color:#fff; background:#c83e4d; border-color:#c83e4d;">删除</button>
+    </div>
+  </div>
 </div>
 
 <!-- Note Modal -->
@@ -966,6 +1049,7 @@
 
 <script>
 const COLOR_LABEL = { blue: '重点', red: '摘录', amber: '疑问', coral: '摘录', sage: '论点' };
+const HL_TRASH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
 const state = {
   settings: {
     theme: 'warm-ink', fontFamily: 'serif', fontSize: 19, lineHeight: 1.9, contentWidth: 740,
@@ -985,13 +1069,21 @@ const state = {
   hlScope: 'book',     // 'book' | 'all'
   hlColorFilter: 'all',
   tocOpen: (() => {
-    const saved = localStorage.getItem('aura_toc_open');
+    let saved = localStorage.getItem('aura_toc_open');
+    if (saved === null) {
+      saved = localStorage.getItem('qy_toc_open');
+      if (saved !== null) {
+        try { localStorage.setItem('aura_toc_open', saved); localStorage.removeItem('qy_toc_open'); } catch {}
+      }
+    }
     return saved === null ? window.innerWidth >= 1100 : saved === '1';
   })(),
   drawerTab: null,
   pdfViewMode: 'reflow', // 'reflow' | 'original'
   pdfZoom: 1,
   pdfInk: { pages: {} }, // { [pageIdx]: { strokes: [], texts: [] } }
+  pdfInkRevs: {},        // { [pageIdx]: server revision }
+  pdfInkBase: {},        // { [pageIdx]: last ACKed page snapshot } for 3-way merge
   pdfInkTool: 'view',    // 'view' | 'pen' | 'eraser' | 'text'
   pdfInkColor: '#e0455a',
   pdfInkWidth: 0.0041,
@@ -1032,7 +1124,14 @@ const AI_MAX_MESSAGES = 20;
 function loadAiHistory(bookId) {
   if (!bookId) return [];
   try {
-    const raw = localStorage.getItem('aura_ai_chat_' + bookId);
+    let raw = localStorage.getItem('aura_ai_chat_' + bookId);
+    if (raw === null) {
+      raw = localStorage.getItem('qy_ai_chat_' + bookId);
+      if (raw !== null) {
+        localStorage.setItem('aura_ai_chat_' + bookId, raw);
+        localStorage.removeItem('qy_ai_chat_' + bookId);
+      }
+    }
     const arr = raw ? JSON.parse(raw) : [];
     return Array.isArray(arr) ? arr.slice(-AI_MAX_MESSAGES) : [];
   } catch {
@@ -1081,7 +1180,13 @@ function renderAiMarkdown(text) {
 async function api(url, opts = {}) {
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = data.code || '';
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 function closeModal(id) { $(id).classList.remove('open'); }
@@ -1161,7 +1266,7 @@ function renderLibrary() {
     return `
       <div class="book-card" data-open="${b.id}">
         <button class="edit-book-btn" data-edit-book="${b.id}" title="编辑书名/作者">✎</button>
-        <button class="del-btn" data-del="${b.id}" title="彻底删除">✕</button>
+      <button class="del-btn" data-del="${b.id}" title="从书库删除">✕</button>
         <div class="book-cover">${cover}</div>
         <div class="book-meta">
           <div class="bt">${escapeHtml(b.title)}</div>
@@ -1198,11 +1303,11 @@ function renderLibrary() {
       e.stopPropagation();
       const bid = btn.dataset.del;
       const b = state.books.find((x) => x.id === bid);
-      if (!confirm(`确定彻底删除《${b?.title || ''}》及其所有划线批注吗？此操作无法撤销。`)) return;
+      if (!confirm(`确定从灵光阅读删除《${b?.title || ''}》吗？\n\n书库内的书籍副本、阅读进度、划线和手写批注都会移除，无法恢复；你的原始导入文件和已经导出的 Markdown／PDF 文件不受影响。`)) return;
       await api(`/api/books/${bid}`, { method: 'DELETE' });
       saveAiHistory(bid, []);
       state.openTabs = state.openTabs.filter((t) => t.id !== bid);
-      toast('已彻底删除');
+      toast('已从书库删除');
       loadLibrary();
     });
   });
@@ -1274,7 +1379,8 @@ function renderBookTabs() {
       closeBookTab(btn.dataset.closeTab);
     });
   });
-  $('btn-add-tab')?.addEventListener('click', () => {
+  $('btn-add-tab')?.addEventListener('click', async () => {
+    if (!await confirmSaveBeforeLeave('返回书库')) return;
     snapshotCurrentTab();
     stopTTS();
     closeTransPop();
@@ -1283,10 +1389,11 @@ function renderBookTabs() {
     loadLibrary();
   });
 }
-function closeBookTab(bookId) {
+async function closeBookTab(bookId) {
   const idx = state.openTabs.findIndex((t) => t.id === bookId);
   if (idx === -1) return;
   const wasActive = state.currentBook?.id === bookId;
+  if (wasActive && !await confirmSaveBeforeLeave('关闭该标签')) return;
   state.openTabs.splice(idx, 1);
   if (!wasActive) {
     renderBookTabs();
@@ -1309,6 +1416,12 @@ function closeBookTab(bookId) {
 let _openBookSeq = 0;
 async function openBook(bookId, jump = null) {
   const seq = ++_openBookSeq;
+  if (state.currentBook) {
+    // Manual-save mode: switching books must not silently commit OR discard.
+    const proceed = await confirmSaveBeforeLeave('切换书籍');
+    if (seq !== _openBookSeq) return;
+    if (!proceed) return;
+  }
   if (state.currentBook && state.currentBook.id !== bookId) {
     snapshotCurrentTab();
   }
@@ -1335,20 +1448,34 @@ async function openBook(bookId, jump = null) {
   const hlData = await api(`/api/highlights?book_id=${encodeURIComponent(bookId)}`);
   if (seq !== _openBookSeq) return;
   state.highlights = hlData.items || [];
-  flushPdfInkSave();
   state.pdfInk = { pages: {} };
+  state.pdfInkRevs = {};
+  state.pdfInkBase = {};
+  _inkLastSavedAt = null;
+  _inkLastSavedReason = 'manual';
+  _softLastSavedAt = null;
+  _softSaveError = '';
   state.pdfInkTool = 'view';
   state.pdfInkUndo = [];
   state.pdfInkRedo = [];
+  updateInkSaveUI();
   if (state.currentBook.format === 'PDF') {
     api(`/api/books/${encodeURIComponent(bookId)}/pdf_ink`)
       .then((d) => {
         if (state.currentBook?.id === bookId) {
-          state.pdfInk = d && d.pages ? d : { pages: {} };
+          state.pdfInkRevs = (d && d._revs) ? d._revs : {};
+          state.pdfInk = d && d.pages ? { pages: d.pages } : { pages: {} };
+          state.pdfInkBase = {};
+          for (const [pno, page] of Object.entries(state.pdfInk.pages)) {
+            state.pdfInkBase[pno] = JSON.stringify({
+              strokes: page.strokes || [], texts: page.texts || [],
+            });
+          }
           if (state.pdfViewMode === 'original') renderAllPdfInkLayers();
+          updateInkSaveUI();
         }
       })
-      .catch(() => {});
+      .catch((e) => toast('读取批注失败：' + e.message, 5000));
   }
 
   let savedPdfMode = '';
@@ -1415,7 +1542,7 @@ function renderPdfDock() {
   const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original' && typeof state.chapter?.pageStart === 'number';
   dock.classList.toggle('open', isPdfOrig);
   dock.classList.toggle('collapsed', !!state.pdfDockCollapsed);
-  if (!isPdfOrig) { dock.innerHTML = ''; return; }
+  if (!isPdfOrig) { dock.innerHTML = ''; updateInkSaveUI(); return; }
 
   const inkColors = [
     { hex: '#388be3', name: '晴蓝' },
@@ -1486,13 +1613,14 @@ function renderPdfDock() {
     </button>
   `;
   bindPdfInkToolbar();
+    updateInkSaveUI();
 }
 
 function renderChapterContent() {
   if (!state.chapter) return;
   const paper = $('reader-paper');
   const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original' && typeof state.chapter.pageStart === 'number';
-  if (isPdfOrig) {
+  if (isPdfOrig || _inkHasPending()) {
     paper.classList.add('pdf-orig-mode');
     paper.style.setProperty('--pdf-zoom', String(state.pdfZoom || 1));
     const pStart = state.chapter.pageStart;
@@ -1528,7 +1656,6 @@ function renderChapterContent() {
 }
 
 /* ===== PDF ORIGINAL PAGE INK / ERASER / FREE TEXT ===== */
-let _inkSaveTimer = null;
 function ensurePageInk(pno) {
   const k = String(pno);
   if (!state.pdfInk.pages) state.pdfInk.pages = {};
@@ -1537,23 +1664,418 @@ function ensurePageInk(pno) {
   if (!Array.isArray(state.pdfInk.pages[k].texts)) state.pdfInk.pages[k].texts = [];
   return state.pdfInk.pages[k];
 }
-let _pendingInkSave = null;
-function flushPdfInkSave() {
-  if (!_pendingInkSave) return Promise.resolve();
-  const { bid, payload } = _pendingInkSave;
-  _pendingInkSave = null;
-  clearTimeout(_inkSaveTimer);
-  return api(`/api/books/${encodeURIComponent(bid)}/pdf_ink`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: payload,
-  }).catch(() => {});
+
+/* Per-page durable save queue.
+ * - each request carries the page's last ACKed server revision;
+ * - one request per page at a time; edits during flight coalesce for next pass;
+ * - "saved" is shown only after the server confirms fsync + atomic replace;
+ * - failures remain dirty and retry automatically, with a permanent red state.
+ */
+const _inkJobs = new Map();
+let _inkLastSavedAt = null;
+let _inkLastSavedReason = 'manual';
+let _inkAutoSaveMs = 30000;  // periodic autosave: first dirty edit -> 30s, not reset per stroke
+let _inkAutoTimer = null;
+let _softSaveBusy = 0;
+let _softLastSavedAt = null;
+let _softSaveError = '';
+let _softSaveSeq = 0;
+
+function _inkJobKey(bid, pno) { return `${bid}::${Number(pno)}`; }
+function _inkPageSnapshot(pno) {
+  const pd = state.pdfInk.pages?.[String(pno)] || { strokes: [], texts: [] };
+  return JSON.stringify({ strokes: pd.strokes || [], texts: pd.texts || [] });
 }
-function scheduleSavePdfInk() {
+function _inkItemChanged(a, b) {
+  const strip = (x) => { const c = { ...x }; delete c.id; return JSON.stringify(c); };
+  return strip(a) !== strip(b);
+}
+function mergeInkPages(base, local, server) {
+  const clone = (x) => JSON.parse(JSON.stringify(x || {}));
+  const baseStrokes = base.strokes || [], localStrokes = local.strokes || [];
+  const serverPage = clone(server);
+  const baseS = new Map(baseStrokes.map((x) => [x.id, x]));
+  const localS = new Map(localStrokes.map((x) => [x.id, x]));
+  let strokes = (serverPage.strokes || []).filter((x) => !(baseS.has(x.id) && !localS.has(x.id)));
+  const strokeIds = new Set(strokes.map((x) => x.id));
+  for (const x of localStrokes) {
+    if (!baseS.has(x.id) && !strokeIds.has(x.id)) {
+      strokes.push(clone(x));
+      strokeIds.add(x.id);
+    }
+  }
+
+  const baseTexts = base.texts || [], localTexts = local.texts || [];
+  const baseT = new Map(baseTexts.map((x) => [x.id, x]));
+  const localT = new Map(localTexts.map((x) => [x.id, x]));
+  let texts = (serverPage.texts || []).filter((x) => !(baseT.has(x.id) && !localT.has(x.id)));
+  for (const localItem of localTexts) {
+    const baseItem = baseT.get(localItem.id);
+    if (!baseItem) {
+      if (!texts.some((x) => x.id === localItem.id)) texts.push(clone(localItem));
+      continue;
+    }
+    if (!_inkItemChanged(baseItem, localItem)) continue;
+    const idx = texts.findIndex((x) => x.id === localItem.id);
+    if (idx !== -1 && _inkItemChanged(baseItem, texts[idx]) && _inkItemChanged(texts[idx], localItem)) {
+      // Both windows changed the same text item differently. Keep both rather
+      // than silently discarding either edit.
+      texts.push({ ...clone(localItem), id: localItem.id + '_c' + Date.now().toString(36) });
+    } else if (idx !== -1) {
+      texts[idx] = clone(localItem);
+    } else {
+      texts.push(clone(localItem));
+    }
+  }
+  return { strokes, texts };
+}
+function _inkHasPending() {
+  return [..._inkJobs.values()].some((j) => j.dirty || j.running || !!j.error);
+}
+function _inkStatusText(at) {
+  return new Date(at).toLocaleTimeString('zh-CN', { hour12: false });
+}
+function updateInkSaveUI() {
+  const status = $('ink-save-state');
+  const globalBtn = $('btn-global-save');
+  const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original'
+    && typeof state.chapter?.pageStart === 'number';
+  if (!status) return;
+  status.hidden = !state.currentBook;
+  if (!state.currentBook) {
+    if (globalBtn) globalBtn.hidden = true;
+    return;
+  }
+  status.classList.remove('saved', 'saving', 'error');
+  if (isPdfOrig || _inkHasPending()) {
+    if (globalBtn) globalBtn.hidden = false;
+    const jobs = [..._inkJobs.values()];
+    const failed = jobs.find((j) => j.error);
+    const running = jobs.some((j) => j.running);
+    const dirty = jobs.some((j) => j.dirty);
+    if (failed) {
+      status.textContent = failed.retryable === false ? '保存冲突 · 请勿关闭' : '保存失败 · 点击重试';
+      status.title = failed.retryable === false
+        ? '另一窗口修改了同一页，请先保留当前窗口'
+        : `保存失败：${failed.error}（点击重试）`;
+      status.classList.add('error');
+      status.disabled = false;
+    } else if (running) {
+      status.textContent = '保存中…';
+      status.title = '正在保存批注';
+      status.classList.add('saving');
+      status.disabled = true;
+    } else if (dirty) {
+      status.textContent = '有未保存更改 · 点击保存';
+      status.title = '点击保存 (Ctrl+S)';
+      status.classList.add('saving');
+      status.disabled = false;
+    } else {
+      const savedWord = _inkLastSavedReason === 'auto' ? '已自动保存'
+        : (_inkLastSavedReason === 'merged' ? '已合并保存' : '已保存');
+      status.textContent = _inkLastSavedAt ? `${savedWord} ${_inkStatusText(_inkLastSavedAt)}` : '已同步';
+      status.title = _inkLastSavedReason === 'auto'
+        ? '已自动保存'
+        : (_inkLastSavedReason === 'merged' ? '已合并保存' : '批注已保存');
+      status.classList.add('saved');
+      status.disabled = true;
+    }
+    if (globalBtn) {
+      globalBtn.disabled = running || (!dirty && !failed);
+      globalBtn.classList.toggle('save-dirty', dirty && !failed && !running);
+      globalBtn.classList.toggle('save-error', !!failed);
+      globalBtn.title = failed ? `保存失败：${failed.error}（点击重试）`
+        : (dirty ? '保存批注 (Ctrl+S)' : '已保存');
+    }
+    return;
+  }
+  // EPUB / TXT / Markdown / PDF reflow: annotations already save instantly.
+  // Show a real status + an always-available "peace of mind" save control.
+  if (globalBtn) {
+    globalBtn.hidden = false;
+    globalBtn.disabled = _softSaveBusy > 0;
+    globalBtn.classList.remove('save-dirty', 'save-error');
+    globalBtn.title = '保存进度 (Ctrl+S)';
+  }
+  if (_softSaveError) {
+    status.textContent = '保存失败 · 点击重试';
+    status.title = `保存失败：${_softSaveError}`;
+    status.classList.add('error');
+    status.disabled = false;
+  } else if (_softSaveBusy > 0) {
+    status.textContent = '保存中…';
+    status.title = '正在保存';
+    status.classList.add('saving');
+    status.disabled = true;
+  } else {
+    status.textContent = _softLastSavedAt ? `已保存 ${_inkStatusText(_softLastSavedAt)}` : '已同步';
+    status.title = '已自动同步，点击立即保存 (Ctrl+S)';
+    status.classList.add('saved');
+    status.disabled = false;
+  }
+}
+function _drainInkJob(job) {
+  if (job.running) return job.runningPromise || Promise.resolve(false);
+  if (!job.dirty) return Promise.resolve(!job.error);
+  job.running = true;
+  job.runningPromise = (async () => {
+    let ok = true;
+    while (job.dirty) {
+      job.dirty = false;
+      const payload = job.payload;
+      const baseRev = job.baseRev;
+      updateInkSaveUI();
+      try {
+        const res = await api(`/api/books/${encodeURIComponent(job.bid)}/pdf_ink/page/${job.pno}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ baseRev, page: JSON.parse(payload) }),
+        });
+        if (!res || !Number.isFinite(Number(res.rev))) {
+          throw new Error('服务端未返回有效保存版本');
+        }
+        job.baseRev = Number(res.rev);
+        job.basePayload = payload;
+        job.error = '';
+        job.conflictRetries = 0;
+        _inkLastSavedAt = Date.now();
+        _inkLastSavedReason = job.wasMerged ? 'merged' : (job.reason || 'manual');
+        if (job.wasMerged) {
+          toast('已合并另一窗口的批注并保存', 3500);
+          job.wasMerged = false;
+        }
+        if (state.currentBook?.id === job.bid) {
+          state.pdfInkRevs[String(job.pno)] = job.baseRev;
+          state.pdfInkBase[String(job.pno)] = payload;
+        }
+      } catch (e) {
+        if (e?.code === 'INK_CONFLICT' && e.data?.page
+            && Number.isFinite(Number(e.data.rev)) && (job.conflictRetries || 0) < 3) {
+          const serverBase = {
+            strokes: e.data.page.strokes || [], texts: e.data.page.texts || [],
+          };
+          const merged = mergeInkPages(
+            JSON.parse(job.basePayload || '{"strokes":[],"texts":[]}'),
+            JSON.parse(job.payload || payload),
+            serverBase,
+          );
+          job.conflictRetries = (job.conflictRetries || 0) + 1;
+          job.baseRev = Number(e.data.rev);
+          job.basePayload = JSON.stringify(serverBase);
+          job.payload = JSON.stringify(merged);
+          job.dirty = true;
+          job.error = '';
+          job.wasMerged = true;
+          if (state.currentBook?.id === job.bid) {
+            state.pdfInk.pages[String(job.pno)] = merged;
+            state.pdfInkRevs[String(job.pno)] = job.baseRev;
+            if (state.pdfViewMode === 'original') {
+              renderPdfPageInk(job.pno);
+              renderPdfPageTexts(job.pno);
+            }
+          }
+          continue;
+        }
+        job.dirty = true;
+        job.error = e?.message || '未知错误';
+        job.retryable = e?.code !== 'INK_CONFLICT';
+        ok = false;
+        break;
+      }
+    }
+    job.running = false;
+    job.reason = '';
+    if (!job.dirty && !job.error) _inkJobs.delete(job.key);
+    if (!_inkJobs.size && _inkAutoTimer !== null) {
+      clearTimeout(_inkAutoTimer);
+      _inkAutoTimer = null;
+    }
+    updateInkSaveUI();
+    return ok && !job.dirty && !job.error;
+  })();
+  return job.runningPromise;
+}
+function _scheduleInkAutoSave() {
+  if (_inkAutoTimer !== null) return;
+  _inkAutoTimer = setTimeout(async () => {
+    _inkAutoTimer = null;
+    if (!_inkHasPending()) return;
+    const ok = await flushPdfInkSave('auto');
+    // A failed periodic save remains dirty/red and gets another low-frequency
+    // background attempt; explicit Save may retry immediately at any time.
+    if (!ok && _inkHasPending()) _scheduleInkAutoSave();
+  }, Math.max(100, Number(_inkAutoSaveMs) || 30000));
+}
+function scheduleSavePdfInk(pno) {
   const bid = state.currentBook?.id;
-  if (!bid) return;
-  _pendingInkSave = { bid, payload: JSON.stringify(state.pdfInk) };
-  clearTimeout(_inkSaveTimer);
-  _inkSaveTimer = setTimeout(flushPdfInkSave, 350);
+  if (!bid || pno === undefined || pno === null) return;
+  const pageNo = Number(pno);
+  if (!Number.isFinite(pageNo) || pageNo < 0) return;
+  const key = _inkJobKey(bid, pageNo);
+  let job = _inkJobs.get(key);
+  if (!job) {
+    job = {
+      key, bid, pno: pageNo,
+      baseRev: Number(state.pdfInkRevs[String(pageNo)] || 0),
+      basePayload: state.pdfInkBase[String(pageNo)] || '{"strokes":[],"texts":[]}',
+      payload: '', dirty: false, running: false, runningPromise: null,
+      error: '', retryable: true, conflictRetries: 0, wasMerged: false,
+    };
+    _inkJobs.set(key, job);
+  }
+  job.payload = _inkPageSnapshot(pageNo);
+  job.dirty = true;
+  _scheduleInkAutoSave();
+  updateInkSaveUI();
+}
+async function flushPdfInkSave(reason = 'manual') {
+  const jobs = [..._inkJobs.values()];
+  for (const job of jobs) {
+    if (job.dirty && !job.running) {
+      job.reason = job.reason === 'manual' || reason === 'manual' ? 'manual' : reason;
+      _drainInkJob(job);
+    }
+  }
+  await Promise.all(jobs.map((j) => j.runningPromise || Promise.resolve(true)));
+  return ![..._inkJobs.values()].some((j) => j.dirty || j.running || j.error);
+}
+async function trackSoftSave(work, { quiet = false } = {}) {
+  const seq = ++_softSaveSeq;
+  if (!quiet) {
+    _softSaveBusy += 1;
+    _softSaveError = '';
+    updateInkSaveUI();
+  }
+  try {
+    const value = await work();
+    if (!quiet) _softLastSavedAt = Date.now();
+    if (quiet && seq === _softSaveSeq && _softSaveError) {
+      _softSaveError = '';
+      updateInkSaveUI();
+    }
+    return { ok: true, value };
+  } catch (e) {
+    const message = e?.message || '未知错误';
+    if (seq === _softSaveSeq) {
+      _softSaveError = message;
+      updateInkSaveUI();
+    }
+    return { ok: false, error: message };
+  } finally {
+    if (!quiet) {
+      _softSaveBusy = Math.max(0, _softSaveBusy - 1);
+      updateInkSaveUI();
+    }
+  }
+}
+function persistSoftProgress(prog, { quiet = false } = {}) {
+  if (!state.currentBook) return Promise.resolve({ ok: false });
+  return trackSoftSave(() => api(`/api/books/${state.currentBook.id}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ progress: prog, lastReadAt: Date.now() }),
+  }), { quiet });
+}
+async function manualSaveInk() {
+  if (document.activeElement?.classList?.contains('pdf-free-editor')) {
+    document.activeElement.blur();
+  }
+  if (!_inkJobs.size) {
+    updateInkSaveUI();
+    toast('当前所有批注均已保存');
+    return true;
+  }
+  const ok = await flushPdfInkSave();
+  if (ok) toast(_inkLastSavedReason === 'merged' ? '已合并保存' : '已保存批注');
+  else toast('保存失败，请先别关窗口，点顶部红字重试', 5000);
+  return ok;
+}
+async function manualSaveAll() {
+  const isPdfOrig = state.currentBook?.format === 'PDF' && state.pdfViewMode === 'original'
+    && typeof state.chapter?.pageStart === 'number';
+  if (isPdfOrig) return manualSaveInk();
+  if (!state.currentBook) return false;
+  if (_inkHasPending()) {
+    const inkOk = await manualSaveInk();
+    if (!inkOk) return false;
+  }
+  // In other modes highlights/notes already saved at action time. This
+  // "peace of mind" control waits for writes and commits progress too.
+  let ok = true;
+  if (state.chapter && state.toc.length) {
+    const res = await saveProgress(state.chapter.idx, $('reader-scroll').scrollTop, { quiet: false });
+    ok = !!res && res.ok !== false;
+  } else {
+    _softLastSavedAt = Date.now();
+    updateInkSaveUI();
+  }
+  if (ok) toast(`已保存 ${_inkStatusText(_softLastSavedAt || Date.now())}`);
+  else toast(`保存失败：${_softSaveError || '请稍后重试'}`, 4000);
+  return ok;
+}
+function discardUnsavedInkForCurrentBook() {
+  const bid = state.currentBook?.id;
+  for (const [key, job] of [..._inkJobs.entries()]) {
+    if (job.bid === bid) _inkJobs.delete(key);
+  }
+  if (!_inkJobs.size && _inkAutoTimer !== null) {
+    clearTimeout(_inkAutoTimer);
+    _inkAutoTimer = null;
+  }
+  state.pdfInkUndo = [];
+  state.pdfInkRedo = [];
+  updateInkSaveUI();
+}
+function confirmSaveBeforeLeave(action) {
+  if (!_inkHasPending()) return Promise.resolve(true);
+  const modal = $('unsaved-ink-modal');
+  const saveBtn = $('unsaved-ink-save');
+  const discardBtn = $('unsaved-ink-discard');
+  const cancelBtn = $('unsaved-ink-cancel');
+  $('unsaved-ink-desc').textContent = `当前有未保存的手写批注，${action}前要保存吗？`;
+  return new Promise((resolve) => {
+    let busy = false;
+    const finish = (proceed) => {
+      if (busy) return;
+      modal.classList.remove('open');
+      saveBtn.textContent = '保存并继续';
+      saveBtn.disabled = false;
+      discardBtn.disabled = false;
+      cancelBtn.disabled = false;
+      resolve(proceed);
+    };
+    saveBtn.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      saveBtn.textContent = '保存中…';
+      saveBtn.disabled = true;
+      discardBtn.disabled = true;
+      cancelBtn.disabled = true;
+      const ok = await manualSaveInk();
+      busy = false;
+      if (ok) {
+        modal.classList.remove('open');
+        saveBtn.textContent = '保存并继续';
+        saveBtn.disabled = false;
+        discardBtn.disabled = false;
+        cancelBtn.disabled = false;
+        resolve(true);
+      } else {
+        saveBtn.textContent = '保存并继续';
+        saveBtn.disabled = false;
+        discardBtn.disabled = false;
+        cancelBtn.disabled = false;
+        // Keep the three-way dialog open: retry saving, discard explicitly, or stay.
+      }
+    };
+    discardBtn.onclick = () => {
+      discardUnsavedInkForCurrentBook();
+      toast('已放弃未保存的批注', 3000);
+      finish(true);
+    };
+    cancelBtn.onclick = () => finish(false);
+    modal.classList.add('open');
+    saveBtn.focus();
+  });
 }
 function bindPdfInkToolbar() {
   const dock = $('pdf-dock');
@@ -1583,7 +2105,11 @@ function bindPdfInkToolbar() {
   $('btn-export-pdf')?.addEventListener('click', async () => {
     const bid = state.currentBook?.id;
     if (!bid) return;
-    await flushPdfInkSave();
+    const saved = await manualSaveInk();
+    if (!saved) {
+      toast('批注尚未保存成功，已取消导出；请先处理顶部红色保存状态', 5000);
+      return;
+    }
     const a = document.createElement('a');
     a.href = `/api/books/${encodeURIComponent(bid)}/export_annotated_pdf`;
     document.body.appendChild(a);
@@ -1626,7 +2152,7 @@ function undoPdfInk() {
     renderPdfPageInk(last.pageIdx);
   }
   state.pdfInkRedo.push(last);
-  scheduleSavePdfInk();
+  scheduleSavePdfInk(last.pageIdx);
 }
 function redoPdfInk() {
   const item = state.pdfInkRedo.pop();
@@ -1648,7 +2174,7 @@ function redoPdfInk() {
     renderPdfPageInk(item.pageIdx);
   }
   state.pdfInkUndo.push(item);
-  scheduleSavePdfInk();
+  scheduleSavePdfInk(item.pageIdx);
 }
 function renderPdfPageInk(pno) {
   const canvas = $('reader-content').querySelector(`[data-canvas-page="${pno}"]`);
@@ -1699,7 +2225,7 @@ function renderPdfPageTexts(pno) {
       state.pdfInkUndo.push({ pageIdx: pno, kind: 'del_text', item: tb });
       state.pdfInkRedo = [];
       renderPdfPageTexts(pno);
-      scheduleSavePdfInk();
+      scheduleSavePdfInk(pno);
     });
     el.addEventListener('dblclick', (e) => {
       e.stopPropagation();
@@ -1724,7 +2250,7 @@ function renderPdfPageTexts(pno) {
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        if (moved) scheduleSavePdfInk();
+        if (moved) scheduleSavePdfInk(pno);
       };
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
@@ -1770,7 +2296,7 @@ function openFreeTextEditor(pno, layer, nx, ny, existing = null, sourceEl = null
       state.pdfInkRedo = [];
     }
     renderPdfPageTexts(pno);
-    scheduleSavePdfInk();
+    scheduleSavePdfInk(pno);
   };
   ta.addEventListener('input', autoResize);
   ta.addEventListener('blur', commit);
@@ -1805,7 +2331,7 @@ function eraseNearPoint(pno, nx, ny) {
     state.pdfInkUndo.push({ pageIdx: pno, kind: 'erase', items: removed });
     state.pdfInkRedo = [];
     renderPdfPageInk(pno);
-    scheduleSavePdfInk();
+    scheduleSavePdfInk(pno);
   }
 }
 let _inkResizeTimer = null;
@@ -1852,7 +2378,10 @@ function setupPdfInkPages() {
         eraseNearPoint(pno, pt[0], pt[1]);
       } else {
         const pd = ensurePageInk(pno);
-        curStroke = { color: state.pdfInkColor, width: state.pdfInkWidth, points: [pt] };
+        curStroke = {
+          id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          color: state.pdfInkColor, width: state.pdfInkWidth, points: [pt],
+        };
         pd.strokes.push(curStroke);
         state.pdfInkUndo.push({ pageIdx: pno, kind: 'stroke', item: curStroke });
       }
@@ -1881,7 +2410,7 @@ function setupPdfInkPages() {
         } else {
           state.pdfInkRedo = [];
           renderPdfPageInk(pno);
-          scheduleSavePdfInk();
+          scheduleSavePdfInk(pno);
         }
         curStroke = null;
       }
@@ -1949,9 +2478,11 @@ function scrollToTargetPara(paraIdx) {
 
 $('btn-pdf-mode').addEventListener('click', () => {
   if (state.currentBook?.format !== 'PDF') return;
-  state.pdfViewMode = state.pdfViewMode === 'original' ? 'reflow' : 'original';
+  const leavingOrig = state.pdfViewMode === 'original';
+  state.pdfViewMode = leavingOrig ? 'reflow' : 'original';
   try { localStorage.setItem('aura_pdf_mode_' + state.currentBook.id, state.pdfViewMode); } catch {}
   if (state.pdfViewMode === 'original') stopTTS();
+  if (leavingOrig && _inkHasPending()) flushPdfInkSave('auto');
   syncPdfModeBtn();
   renderChapterContent();
   $('reader-scroll').scrollTop = 0;
@@ -1987,16 +2518,13 @@ async function loadChapter(idx, jump = null) {
   if (state.drawerTab === 'highlights') renderDrawer();
 }
 
-function saveProgress(chIdx, scrollTop) {
+function saveProgress(chIdx, scrollTop, { quiet = true } = {}) {
   if (!state.currentBook || !state.toc.length) return;
   const pct = Math.min(100, Math.round(((chIdx + 1) / state.toc.length) * 100));
   const st = typeof scrollTop === 'number' ? Math.max(0, Math.round(scrollTop)) : Math.max(0, Math.round($('reader-scroll').scrollTop));
   const prog = { chapterIdx: chIdx, scrollTop: st, percent: pct, updatedAt: Date.now() };
   state.currentBook.progress = prog;
-  api(`/api/books/${state.currentBook.id}`, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ progress: prog, lastReadAt: Date.now() }),
-  }).catch(() => {});
+  return persistSoftProgress(prog, { quiet });
 }
 
 let _scrollSaveTimer = null;
@@ -2016,9 +2544,27 @@ function renderInlineHighlights() {
   $('reader-content').innerHTML = state.chapter.html;
   const chHls = state.highlights.filter((h) => h.chapterIdx === state.chapter.idx);
   for (const h of chHls) {
-    const pEl = $('reader-content').querySelector(`[data-pidx="${h.paraIdx}"]`);
-    if (!pEl) continue;
-    wrapQuoteInElement(pEl, h);
+    if (Array.isArray(h.ranges) && h.ranges.length) {
+      for (const r of h.ranges) {
+        const pEl = $('reader-content').querySelector(`[data-pidx="${r.paraIdx}"]`);
+        if (pEl) wrapRangeInElement(pEl, r.startOffset, r.endOffset, h);
+      }
+    } else {
+      // Backward compatibility: v1.0.2 and earlier stored one paraIdx + quote.
+      const pEl = $('reader-content').querySelector(`[data-pidx="${h.paraIdx}"]`);
+      let restored = pEl ? wrapQuoteInElement(pEl, h) : false;
+      if (!restored) {
+        // Old builds could save a cross-block selection with only its starting
+        // paraIdx. Recover those already-broken records by matching their
+        // whitespace-normalized quote across consecutive blocks.
+        const inferred = inferLegacyHighlightRanges($('reader-content'), h.quote, h.paraIdx);
+        for (const r of inferred) {
+          const block = $('reader-content').querySelector(`[data-pidx="${r.paraIdx}"]`);
+          if (block) wrapRangeInElement(block, r.startOffset, r.endOffset, h);
+        }
+        if (inferred.length > 1) _backfillLegacyHighlightRanges(h, inferred);
+      }
+    }
   }
   $('reader-content').querySelectorAll('mark.aura-hl').forEach((m) => {
     m.addEventListener('click', (e) => {
@@ -2031,7 +2577,7 @@ function renderInlineHighlights() {
 
 function wrapQuoteInElement(el, hl) {
   const quote = hl.quote;
-  if (!quote) return;
+  if (!quote) return false;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const nodes = [];
   let n;
@@ -2043,9 +2589,110 @@ function wrapQuoteInElement(el, hl) {
     full += tn.nodeValue;
   }
   const pos = full.indexOf(quote);
-  if (pos === -1) return;
-  const endPos = pos + quote.length;
+  if (pos === -1) return false;
+  renderMarkSegments(map, pos, pos + quote.length, hl);
+  return true;
+}
 
+function _normalizeWithOffsets(text) {
+  let norm = '';
+  const starts = [], ends = [];
+  let pendingSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i])) {
+      if (norm) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      norm += ' ';
+      starts.push(-1);
+      ends.push(-1);
+      pendingSpace = false;
+    }
+    norm += text[i];
+    starts.push(i);
+    ends.push(i + 1);
+  }
+  return { norm, starts, ends };
+}
+
+function inferLegacyHighlightRanges(container, quote, startParaIdx) {
+  const qNorm = _normalizeWithOffsets(String(quote || '')).norm;
+  if (!qNorm) return [];
+  const blocks = [...container.querySelectorAll('[data-pidx]')];
+  const startAt = blocks.findIndex((b) => Number(b.dataset.pidx) === Number(startParaIdx));
+  if (startAt === -1) return [];
+  let joined = '';
+  const meta = [];
+  for (let i = startAt; i < blocks.length; i++) {
+    const text = blocks[i].textContent || '';
+    const n = _normalizeWithOffsets(text);
+    if (!n.norm) continue;
+    if (joined && !joined.endsWith(' ')) {
+      joined += ' ';
+      meta.push(null);
+    }
+    const pidx = Number(blocks[i].dataset.pidx);
+    joined += n.norm;
+    for (let j = 0; j < n.norm.length; j++) {
+      meta.push(n.starts[j] < 0 ? null : { pidx, text, start: n.starts[j], end: n.ends[j] });
+    }
+  }
+  const pos = joined.indexOf(qNorm);
+  if (pos === -1) return [];
+  const picked = meta.slice(pos, pos + qNorm.length).filter(Boolean);
+  const ranges = [];
+  for (const m of picked) {
+    const last = ranges[ranges.length - 1];
+    if (last && last.paraIdx === m.pidx) {
+      last.endOffset = Math.max(last.endOffset, m.end);
+      last.text = m.text.slice(last.startOffset, last.endOffset);
+    } else {
+      ranges.push({ paraIdx: m.pidx, startOffset: m.start, endOffset: m.end, text: m.text.slice(m.start, m.end) });
+    }
+  }
+  return ranges;
+}
+
+const _legacyRangeBackfill = new Set();
+async function _backfillLegacyHighlightRanges(hl, ranges) {
+  if (!hl?.id || hl.ranges || _legacyRangeBackfill.has(hl.id)) return;
+  _legacyRangeBackfill.add(hl.id);
+  try {
+    const data = await api(`/api/highlights/${encodeURIComponent(hl.id)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ranges }),
+    });
+    if (data?.item) {
+      Object.assign(hl, data.item);
+      const inAll = state.allHighlights.find((x) => x.id === hl.id);
+      if (inAll) Object.assign(inAll, data.item);
+    }
+  } catch {
+    // Visual recovery already succeeded; a later render may retry the write.
+  } finally {
+    _legacyRangeBackfill.delete(hl.id);
+  }
+}
+
+function wrapRangeInElement(el, startOffset, endOffset, hl) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let n;
+  while ((n = walker.nextNode())) nodes.push(n);
+  let full = '';
+  const map = [];
+  for (const tn of nodes) {
+    map.push({ node: tn, start: full.length, end: full.length + tn.nodeValue.length });
+    full += tn.nodeValue;
+  }
+  const pos = Math.max(0, Number(startOffset) || 0);
+  const endPos = Math.min(full.length, Number(endOffset) || 0);
+  if (endPos <= pos) return;
+  renderMarkSegments(map, pos, endPos, hl);
+}
+
+function renderMarkSegments(map, pos, endPos, hl) {
   for (let i = map.length - 1; i >= 0; i--) {
     const seg = map[i];
     const ovStart = Math.max(pos, seg.start);
@@ -2067,6 +2714,68 @@ function wrapQuoteInElement(el, hl) {
 }
 
 /* ===== SELECTION & HIGHLIGHT CREATION ===== */
+function _selectionBoundaryOffset(block, container, offset) {
+  if (container.nodeType === Node.TEXT_NODE && block.contains(container)) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let total = 0, n;
+    while ((n = walker.nextNode())) {
+      if (n === container) return total + offset;
+      total += n.nodeValue.length;
+    }
+  }
+  try {
+    const prefix = document.createRange();
+    prefix.selectNodeContents(block);
+    prefix.setEnd(container, offset);
+    return Math.min((block.textContent || '').length, prefix.toString().length);
+  } catch {
+    return 0;
+  }
+}
+
+function captureSelectionRanges(range, container) {
+  const startBase = range.startContainer.nodeType === Node.ELEMENT_NODE
+    ? range.startContainer : range.startContainer.parentElement;
+  const endBase = range.endContainer.nodeType === Node.ELEMENT_NODE
+    ? range.endContainer : range.endContainer.parentElement;
+  const startBlock = startBase?.closest?.('[data-pidx]');
+  const endBlock = endBase?.closest?.('[data-pidx]');
+  if (!startBlock || !endBlock || !container.contains(startBlock) || !container.contains(endBlock)) return [];
+  const blocks = [...container.querySelectorAll('[data-pidx]')];
+  const si = blocks.indexOf(startBlock), ei = blocks.indexOf(endBlock);
+  if (si === -1 || ei === -1 || ei < si) return [];
+  const ranges = [];
+  for (let i = si; i <= ei; i++) {
+    const block = blocks[i];
+    const text = block.textContent || '';
+    let start = i === si ? _selectionBoundaryOffset(block, range.startContainer, range.startOffset) : 0;
+    let end = i === ei ? _selectionBoundaryOffset(block, range.endContainer, range.endOffset) : text.length;
+    start = Math.max(0, Math.min(text.length, start));
+    end = Math.max(start, Math.min(text.length, end));
+    if (end <= start) continue;
+    ranges.push({
+      paraIdx: parseInt(block.dataset.pidx, 10),
+      startOffset: start, endOffset: end, text: text.slice(start, end),
+    });
+  }
+  // Trim only outer whitespace while keeping offsets exact for re-rendering.
+  while (ranges.length) {
+    const r = ranges[0], m = r.text.match(/^\s+/);
+    if (!m) break;
+    r.startOffset += m[0].length;
+    r.text = r.text.slice(m[0].length);
+    if (!r.text) ranges.shift(); else break;
+  }
+  while (ranges.length) {
+    const r = ranges[ranges.length - 1], m = r.text.match(/\s+$/);
+    if (!m) break;
+    r.endOffset -= m[0].length;
+    r.text = r.text.slice(0, -m[0].length);
+    if (!r.text) ranges.pop(); else break;
+  }
+  return ranges;
+}
+
 document.addEventListener('mouseup', (e) => {
   if ($('reader-view').style.display !== 'flex') return;
   if (e.target.closest('#sel-pop') || e.target.closest('#trans-pop') || e.target.closest('#note-modal') || e.target.closest('#side-drawer') || e.target.closest('#toc-drawer')) return;
@@ -2083,13 +2792,17 @@ document.addEventListener('mouseup', (e) => {
       $('sel-pop').classList.remove('open');
       return;
     }
-    let pEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-    pEl = pEl.closest('[data-pidx]');
-    if (!pEl) return;
+    const ranges = captureSelectionRanges(range, container);
+    if (!ranges.length) {
+      $('sel-pop').classList.remove('open');
+      return;
+    }
     const rect = range.getBoundingClientRect();
+    const quote = ranges.map((r) => r.text).join('\n');
     state.pendingSel = {
-      paraIdx: parseInt(pEl.dataset.pidx, 10),
-      quote: txt,
+      paraIdx: ranges[0].paraIdx,
+      quote,
+      ranges,
       rect: { left: rect.left, top: rect.top, width: rect.width, bottom: rect.bottom },
     };
     const pop = $('sel-pop');
@@ -2104,7 +2817,7 @@ document.addEventListener('mouseup', (e) => {
 
 async function createHighlight(color, note = '') {
   if (!state.pendingSel || !state.currentBook || !state.chapter) return;
-  const data = await api('/api/highlights', {
+  const saved = await trackSoftSave(() => api('/api/highlights', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       bookId: state.currentBook.id,
@@ -2112,16 +2825,23 @@ async function createHighlight(color, note = '') {
       chapterTitle: state.chapter.title,
       paraIdx: state.pendingSel.paraIdx,
       quote: state.pendingSel.quote,
+      ranges: state.pendingSel.ranges,
       color,
       note,
     }),
-  });
+  }));
+  if (!saved.ok) {
+    toast(`保存失败：${saved.error}`, 4000);
+    return false;
+  }
+  const data = saved.value;
   state.highlights.push(data.item);
   window.getSelection()?.removeAllRanges();
   $('sel-pop').classList.remove('open');
   renderChapterContent();
   if (state.drawerTab === 'highlights') renderDrawer();
   toast(note ? '已保存划线与批注' : `已划线（${COLOR_LABEL[color]}）`);
+  return true;
 }
 
 document.querySelectorAll('#sel-pop [data-hl-color]').forEach((sw) => {
@@ -2314,6 +3034,49 @@ function openEditNoteModal(hl) {
   $('note-modal').classList.add('open');
   $('note-textarea').focus();
 }
+let _deleteHlResolve = null;
+function confirmDeleteHighlight(hl) {
+  if (!hl) return Promise.resolve(false);
+  $('delete-hl-quote').textContent = hl.quote || '';
+  $('delete-hl-modal').classList.add('open');
+  $('delete-hl-cancel').focus();
+  return new Promise((resolve) => { _deleteHlResolve = resolve; });
+}
+function closeDeleteHlDialog(result) {
+  $('delete-hl-modal').classList.remove('open');
+  const resolve = _deleteHlResolve;
+  _deleteHlResolve = null;
+  if (resolve) resolve(result);
+}
+$('delete-hl-cancel').addEventListener('click', () => closeDeleteHlDialog(false));
+$('delete-hl-confirm').addEventListener('click', () => closeDeleteHlDialog(true));
+async function deleteHighlightById(id) {
+  const target = state.highlights.find((x) => x.id === id)
+    || state.allHighlights.find((x) => x.id === id) || null;
+  const deleted = await trackSoftSave(() => api(`/api/highlights/${id}`, { method: 'DELETE' }));
+  if (!deleted.ok) {
+    toast(`删除失败：${deleted.error}`, 4000);
+    return false;
+  }
+  const modalWasOpen = $('all-hl-modal').classList.contains('open');
+  let latestItems = null;
+  try {
+    const latest = await api('/api/highlights');
+    latestItems = Array.isArray(latest.items) ? latest.items : null;
+  } catch {}
+  state.highlights = state.highlights.filter((x) => x.id !== id);
+  state.allHighlights = latestItems || state.allHighlights.filter((x) => x.id !== id);
+  if (state.editingHlId === id) state.editingHlId = null;
+  if (target && state.currentBook?.id === target.bookId && state.chapter) {
+    renderChapterContent();
+  }
+  // Redraw an open global modal immediately from the authoritative server list.
+  if (modalWasOpen) renderAllHighlights([...state.allHighlights]);
+  if (state.drawerTab === 'highlights') await renderDrawer();
+  if (modalWasOpen) renderAllHighlights([...state.allHighlights]);
+  toast('已删除划线与批注');
+  return true;
+}
 document.querySelectorAll('[data-modal-color]').forEach((sw) => {
   sw.addEventListener('click', () => {
     state.modalColor = sw.dataset.modalColor;
@@ -2324,28 +3087,30 @@ $('note-cancel').addEventListener('click', () => closeModal('note-modal'));
 $('note-save').addEventListener('click', async () => {
   const note = $('note-textarea').value.trim();
   if (state.editingHlId) {
-    const data = await api(`/api/highlights/${state.editingHlId}`, {
+    const saved = await trackSoftSave(() => api(`/api/highlights/${state.editingHlId}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ note, color: state.modalColor }),
-    });
+    }));
+    if (!saved.ok) {
+      toast(`保存失败：${saved.error}`, 4000);
+      return;
+    }
+    const data = saved.value;
     const idx = state.highlights.findIndex((x) => x.id === state.editingHlId);
     if (idx !== -1) state.highlights[idx] = data.item;
     renderChapterContent();
     if (state.drawerTab === 'highlights') renderDrawer();
     toast('已更新批注');
   } else {
-    await createHighlight(state.modalColor, note);
+    const ok = await createHighlight(state.modalColor, note);
+    if (!ok) return;
   }
   closeModal('note-modal');
 });
 $('note-delete').addEventListener('click', async () => {
   if (!state.editingHlId) return;
-  await api(`/api/highlights/${state.editingHlId}`, { method: 'DELETE' });
-  state.highlights = state.highlights.filter((x) => x.id !== state.editingHlId);
-  renderChapterContent();
-  if (state.drawerTab === 'highlights') renderDrawer();
-  closeModal('note-modal');
-  toast('已删除划线');
+  const id = state.editingHlId;
+  if (await deleteHighlightById(id)) closeModal('note-modal');
 });
 
 /* ===== LEFT TOC SIDEBAR ===== */
@@ -2547,6 +3312,7 @@ async function renderDrawer() {
               <div class="hl-actions">
                 <button data-edit-hl="${h.id}">编辑</button>
                 <button data-ask-hl="${h.id}">问AI</button>
+                <button class="hl-delete-btn" data-delete-hl="${h.id}" title="删除这条划线与批注" aria-label="删除">${HL_TRASH_SVG}</button>
               </div>
             </div>
           </div>
@@ -2587,6 +3353,14 @@ async function renderDrawer() {
         e.stopPropagation();
         const hl = source.find((x) => x.id === b.dataset.askHl);
         if (hl) { state.aiQuote = hl.quote; openDrawer('ai', true); }
+      });
+    });
+    body.querySelectorAll('[data-delete-hl]').forEach((b) => {
+      b.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const hl = source.find((x) => x.id === b.dataset.deleteHl);
+        if (!hl) return;
+        if (await confirmDeleteHighlight(hl)) await deleteHighlightById(hl.id);
       });
     });
     return;
@@ -2931,7 +3705,8 @@ document.querySelectorAll('#status-pills .pill').forEach((p) => {
     renderLibrary();
   });
 });
-$('btn-back').addEventListener('click', () => {
+$('btn-back').addEventListener('click', async () => {
+  if (!await confirmSaveBeforeLeave('返回书库')) return;
   snapshotCurrentTab();
   stopTTS();
   closeTransPop();
@@ -2945,6 +3720,18 @@ $('btn-next-ch').addEventListener('click', () => { if (state.chapter && state.ch
 // Reading & global keyboard shortcuts (disabled inside text inputs)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if ($('whats-new-modal')?.classList.contains('open')) {
+      closeWhatsNew();
+      return;
+    }
+    if ($('unsaved-ink-modal')?.classList.contains('open')) {
+      if (!$('unsaved-ink-cancel').disabled) $('unsaved-ink-cancel').click();
+      return;
+    }
+    if ($('delete-hl-modal')?.classList.contains('open')) {
+      closeDeleteHlDialog(false);
+      return;
+    }
     for (const mid of ['storage-modal', 'book-edit-modal', 'all-hl-modal', 'note-modal']) {
       if ($(mid)?.classList.contains('open')) { closeModal(mid); return; }
     }
@@ -2954,6 +3741,12 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if ($('reader-view').style.display !== 'flex') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    if ($('note-modal')?.classList.contains('open')) $('note-save').click();
+    else manualSaveAll();
+    return;
+  }
   const tag = (e.target?.tagName || '').toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
   if ((e.ctrlKey || e.metaKey) && state.pdfViewMode === 'original') {
@@ -3060,23 +3853,40 @@ $('edit-book-save').addEventListener('click', async () => {
   loadLibrary();
 });
 
-$('btn-all-hl').addEventListener('click', async () => {
-  const data = await api('/api/highlights');
-  const items = data.items || [];
+function renderAllHighlights(items) {
+  state.allHighlights = items || [];
   const bookMap = Object.fromEntries(state.books.map((b) => [b.id, b.title]));
-  $('all-hl-list').innerHTML = items.length ? items.map((h) => `
+  $('all-hl-list').innerHTML = state.allHighlights.length ? state.allHighlights.map((h) => `
     <div class="hl-card" data-color="${h.color}" data-go-bid="${h.bookId}" data-go-ch="${h.chapterIdx}" data-go-p="${h.paraIdx}">
       <div class="hl-quote">${escapeHtml(h.quote)}</div>
       ${h.note ? `<div class="hl-note">${escapeHtml(h.note)}</div>` : ''}
-      <div class="hl-meta"><span>《${escapeHtml(bookMap[h.bookId] || '')}》· ${escapeHtml(h.chapterTitle || '')}</span></div>
+      <div class="hl-meta">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">《${escapeHtml(bookMap[h.bookId] || '')}》· ${escapeHtml(h.chapterTitle || '')}</span>
+        <div class="hl-actions">
+          <button class="hl-delete-btn" data-global-delete-hl="${h.id}" title="删除这条划线与批注" aria-label="删除">${HL_TRASH_SVG}</button>
+        </div>
+      </div>
     </div>
   `).join('') : '<div style="text-align:center;color:var(--ink-3);padding:32px;">还没有任何划线记录</div>';
   $('all-hl-list').querySelectorAll('.hl-card').forEach((c) => {
-    c.addEventListener('click', () => {
+    c.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
       closeModal('all-hl-modal');
       openBook(c.dataset.goBid, { chapterIdx: +c.dataset.goCh, paraIdx: +c.dataset.goP });
     });
   });
+  $('all-hl-list').querySelectorAll('[data-global-delete-hl]').forEach((b) => {
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const hl = state.allHighlights.find((x) => x.id === b.dataset.globalDeleteHl);
+      if (!hl) return;
+      if (await confirmDeleteHighlight(hl)) await deleteHighlightById(hl.id);
+    });
+  });
+}
+$('btn-all-hl').addEventListener('click', async () => {
+  const data = await api('/api/highlights');
+  renderAllHighlights(data.items || []);
   $('all-hl-modal').classList.add('open');
 });
 $('btn-check-update')?.addEventListener('click', async () => {
@@ -3149,6 +3959,84 @@ function pickAuraWhisper(forceNext = false) {
   el.title = `${chosen}（点击切换）`;
 }
 $('aura-whisper')?.addEventListener('click', () => pickAuraWhisper(true));
+$('ink-save-state')?.addEventListener('click', () => {
+  manualSaveAll();
+});
+$('btn-global-save')?.addEventListener('click', manualSaveAll);
+
+let _appCurrentVersion = '1.0.3';
+const AURA_WHATS_NEW = [
+  {
+    version: '1.0.3',
+    title: '批注保存更安心，划线更顺手',
+    items: [
+      'PDF 原版页支持手动保存（顶栏保存图标 / Ctrl+S）与每 30 秒自动保存，离开前自动提醒。',
+      '所有阅读模式统一显示顶栏保存状态，失败时标红并可一键重试，不再静默漏存。',
+      'PDF 批注改为按页独立保存并自动留备份，电脑休眠或切屏不再误退后台。',
+      '支持跨段落划线与批注，本书侧栏与「全部划线」均支持直接删除。',
+      '后续升级解压到新目录时，可自动记住原来的数据目录位置；修复选目录窗口被遮挡问题。',
+    ],
+  },
+  {
+    version: '1.0.2',
+    title: '更轻、更快，也更能读',
+    items: [
+      '绿色版从约 74 MB 精简到约 30 MB，解压更快。',
+      'EPUB 支持查看正文插图，并适配暗夜模式亮度。',
+      '修复长文本 PDF 批注导出丢失，支持缩放与文末附页。',
+      'API Key 独立存本机，不再随数据目录同步。',
+      '补齐完整 AGPL-3.0 协议与第三方声明。',
+    ],
+  },
+];
+
+function _versionTuple(v) {
+  return String(v || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+}
+function _compareVersion(a, b) {
+  const x = _versionTuple(a), y = _versionTuple(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+function showWhatsNew(fromVersion = '', autoPrompt = false) {
+  const current = String(_appCurrentVersion || AURA_WHATS_NEW[0].version).replace(/^v/i, '');
+  let releases = fromVersion
+    ? AURA_WHATS_NEW.filter((r) => _compareVersion(r.version, fromVersion) > 0
+        && _compareVersion(r.version, current) <= 0)
+    : [];
+  if (!AURA_WHATS_NEW.some((r) => r.version === current)) {
+    releases = [{
+      version: current, title: '体验与稳定性更新',
+      items: ['此版本包含若干体验改进与问题修复，详细说明请查看 GitHub Releases。'],
+    }];
+  } else if (!releases.length) {
+    releases = [AURA_WHATS_NEW.find((r) => r.version === current)];
+  }
+  $('whats-new-version').textContent = `v${releases[0].version}`;
+  $('whats-new-tip').textContent = autoPrompt && fromVersion
+    ? `从 ${fromVersion} 升级到 v${current}` : '';
+  $('whats-new-body').innerHTML = releases.map((r) => `
+    <section class="whats-new-release">
+      <div class="whats-new-release-title">v${escapeHtml(r.version)} · ${escapeHtml(r.title)}</div>
+      <ul class="whats-new-list">${r.items.map((it) => `<li>${escapeHtml(it)}</li>`).join('')}</ul>
+    </section>
+  `).join('');
+  $('whats-new-modal').classList.add('open');
+}
+function closeWhatsNew() {
+  $('whats-new-modal').classList.remove('open');
+  // Remember in this library's settings.json, not in a browser-wide key:
+  // a fresh extraction/data directory should be able to show the letter again,
+  // while the same library must not be nagged for the same version.
+  const seen = String(_appCurrentVersion || AURA_WHATS_NEW[0].version).replace(/^v/i, '');
+  state.settings.seenWhatsNewVersion = seen;
+  saveSettings({ seenWhatsNewVersion: seen });
+}
+$('whats-new-close')?.addEventListener('click', closeWhatsNew);
+$('btn-whats-new')?.addEventListener('click', () => showWhatsNew('', false));
 
 const AURA_CLIENT_ID = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 function sendClientPing() {
@@ -3159,15 +4047,23 @@ function sendClientPing() {
 }
 window.addEventListener('pagehide', () => {
   try {
-    if (_pendingInkSave && navigator.sendBeacon) {
-      const { bid, payload } = _pendingInkSave;
-      _pendingInkSave = null;
-      navigator.sendBeacon(`/api/books/${encodeURIComponent(bid)}/pdf_ink`, new Blob([payload], { type: 'application/json' }));
-    }
+    // Manual-save mode never commits annotations during pagehide. The
+    // beforeunload guard has already warned about dirty data; if the user
+    // explicitly chose to leave, discard it and let the backend exit.
     if (navigator.sendBeacon) {
-      navigator.sendBeacon('/api/bye', new Blob([JSON.stringify({ cid: AURA_CLIENT_ID })], { type: 'application/json' }));
+      navigator.sendBeacon('/api/bye', new Blob(
+        [JSON.stringify({ cid: AURA_CLIENT_ID, pending: false })],
+        { type: 'application/json' }
+      ));
     }
   } catch {}
+});
+window.addEventListener('beforeunload', (e) => {
+  if (_inkHasPending()) {
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  }
 });
 
 async function init() {
@@ -3182,6 +4078,20 @@ async function init() {
   $('tts-rate').value = state.settings.ttsRate || '+0%';
   applySettings();
   await loadLibrary();
+  let currentVersion = '';
+  try {
+    const storageInfo = await api('/api/storage');
+    currentVersion = storageInfo.version || '';
+    _appCurrentVersion = currentVersion.replace(/^v/i, '');
+    if (currentVersion && $('app-ver-label')) $('app-ver-label').textContent = currentVersion;
+  } catch {}
+  if (currentVersion) {
+    const seenVersion = state.settings.seenWhatsNewVersion || '';
+    if (!seenVersion || _compareVersion(currentVersion, seenVersion) > 0) {
+      // Let the library paint first, then appear like a quiet release letter.
+      setTimeout(() => showWhatsNew(seenVersion, true), 350);
+    }
+  }
 }
 init();
 </script>

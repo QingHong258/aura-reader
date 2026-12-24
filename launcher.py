@@ -11,6 +11,17 @@ import webbrowser
 def _is_reader_running(port: int) -> bool:
     try:
         with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/library', timeout=0.8) as r:
+            if r.status != 200:
+                return False
+        # Reserve/cancel a pending shutdown BEFORE starting the browser.
+        # The new page's first ping completes this revival handshake.
+        req = urllib.request.Request(
+            f'http://127.0.0.1:{port}/api/revive',
+            data=b'{}',
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as r:
             return r.status == 200
     except Exception:
         return False

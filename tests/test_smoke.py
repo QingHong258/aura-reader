@@ -11,6 +11,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,8 +47,10 @@ def test_end_to_end():
     orig_data_dir = srv.DATA_DIR
     orig_storage_cfg = srv.STORAGE_CONFIG_FILE
     orig_secrets_file = srv.SECRETS_FILE
+    orig_loc_file = srv.DATA_LOCATION_FILE
     srv.STORAGE_CONFIG_FILE = os.path.join(tmp_root, 'storage.json')
     srv.SECRETS_FILE = os.path.join(tmp_root, 'local_secrets', 'secrets.json')
+    srv.DATA_LOCATION_FILE = os.path.join(tmp_root, 'local_secrets', 'data_location.json')
     srv._apply_data_dir(os.path.join(tmp_root, 'data'))
     srv._PARSED_CACHE.clear()
 
@@ -63,7 +66,9 @@ def test_end_to_end():
         for path in ('/', '/static/icon.png', '/api/library', '/api/settings', '/api/storage'):
             with urllib.request.urlopen(base + path) as r:
                 assert r.status == 200, (path, r.status)
-        print('[PASS] Core HTTP endpoints')
+        import launcher
+        assert launcher._is_reader_running(port) is True  # GET probe + POST revive handshake
+        print('[PASS] Core HTTP endpoints & launcher revival handshake')
 
         # 1b. Local origin / host / cross-site guard
         for hdrs in (
@@ -157,6 +162,36 @@ def test_end_to_end():
             with urllib.request.urlopen(hreq) as hr:
                 assert hr.status == 201
 
+        # Cross-paragraph highlight: persist exact per-block ranges.
+        multi_ranges = [
+            {'paraIdx': 0, 'startOffset': 2, 'endOffset': 6, 'text': 'Aura'},
+            {'paraIdx': 1, 'startOffset': 0, 'endOffset': 7, 'text': 'history'},
+        ]
+        mreq = urllib.request.Request(
+            base + '/api/highlights',
+            data=json.dumps({
+                'bookId': bid, 'chapterIdx': 0, 'chapterTitle': ch['title'],
+                'quote': 'Aura\nhistory', 'ranges': multi_ranges, 'color': 'sage', 'note': '',
+            }).encode('utf-8'),
+            headers={'Content-Type': 'application/json'}, method='POST',
+        )
+        with urllib.request.urlopen(mreq) as mr:
+            multi_item = json.loads(mr.read().decode('utf-8'))['item']
+        assert multi_item['paraIdx'] == 0 and multi_item['startOffset'] == 2 and multi_item['endOffset'] == 6
+        assert multi_item['ranges'] == multi_ranges
+        upgraded_ranges = [
+            {'paraIdx': 0, 'startOffset': 0, 'endOffset': 6, 'text': 'Sample'},
+            multi_ranges[1],
+        ]
+        upreq = urllib.request.Request(
+            base + f"/api/highlights/{multi_item['id']}",
+            data=json.dumps({'ranges': upgraded_ranges}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'}, method='PATCH',
+        )
+        with urllib.request.urlopen(upreq) as ur:
+            upgraded = json.loads(ur.read().decode('utf-8'))['item']
+        assert upgraded['ranges'] == upgraded_ranges and upgraded['endOffset'] == 6
+
         with urllib.request.urlopen(f'{base}/api/highlights/export?book_id={bid}') as r:
             md = r.read().decode('utf-8')
         assert '[重点]' in md and '[摘录]' in md and '[疑问]' in md
@@ -208,6 +243,63 @@ def test_end_to_end():
             assert len(out_doc[0].get_drawings()) >= 1, 'Vector stroke missing from exported PDF'
         print('[PASS] PDF ink & long-text overflow export verification')
 
+        # 4d. Per-page revisioned storage, 409 conflict, .bak creation/recovery
+        with urllib.request.urlopen(f'{base}/api/books/{bid}/pdf_ink') as ir:
+            ink_state = json.loads(ir.read().decode('utf-8'))
+        assert ink_state['_revs']['0'] == 1
+        page0 = ink_state['pages']['0']
+        page0['strokes'].append({
+            'id': 's_test_new_002', 'color': '#388be3', 'width': 0.004,
+            'points': [[0.2, 0.3], [0.5, 0.6]],
+        })
+        save2 = urllib.request.Request(
+            f'{base}/api/books/{bid}/pdf_ink/page/0',
+            data=json.dumps({'baseRev': 1, 'page': page0}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'}, method='POST',
+        )
+        with urllib.request.urlopen(save2) as sr:
+            saved2 = json.loads(sr.read().decode('utf-8'))
+        assert saved2['rev'] == 2
+        page_fp = srv._ink_page_path(bid, 0)
+        assert os.path.isfile(page_fp) and os.path.isfile(page_fp + '.bak')
+        stale = urllib.request.Request(
+            f'{base}/api/books/{bid}/pdf_ink/page/0',
+            data=json.dumps({'baseRev': 1, 'page': {'strokes': [], 'texts': []}}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'}, method='POST',
+        )
+        try:
+            urllib.request.urlopen(stale)
+            raise AssertionError('Expected HTTP 409 for stale page revision')
+        except urllib.error.HTTPError as e:
+            assert e.code == 409 and json.loads(e.read().decode('utf-8'))['code'] == 'INK_CONFLICT'
+        # Corrupt primary on purpose: reader must restore the previous good .bak.
+        with open(page_fp, 'wb') as bad:
+            bad.write(b'{broken json')
+        with urllib.request.urlopen(f'{base}/api/books/{bid}/pdf_ink') as ir:
+            recovered = json.loads(ir.read().decode('utf-8'))
+        assert recovered['_revs']['0'] == 1
+        assert any(t.get('text', '').endswith('TAIL_MARKER_OK') for t in recovered['pages']['0']['texts'])
+        with open(page_fp, 'rb') as rf:
+            assert json.loads(rf.read().decode('utf-8'))['rev'] == 1
+        print('[PASS] Per-page revisions, 409 conflict & .bak recovery')
+
+        # 4e. Lossless migration of the old whole-book JSON format
+        legacy_bid = 'legacybook01'
+        legacy_path = os.path.join(srv.PDF_INK_DIR, f'{legacy_bid}.json')
+        with open(legacy_path, 'w', encoding='utf-8') as lf:
+            json.dump({'pages': {'3': {
+                'strokes': [{'color': '#e0455a', 'width': 0.004, 'points': [[0.1, 0.2], [0.3, 0.4]]}],
+                'texts': [{'id': 'legacy-text', 'x': 0.2, 'y': 0.2, 'text': '旧批注'}],
+            }}}, lf, ensure_ascii=False)
+        migrated = srv._get_pdf_ink(legacy_bid)
+        assert migrated['_revs']['3'] == 1
+        assert migrated['pages']['3']['texts'][0]['text'] == '旧批注'
+        assert migrated['pages']['3']['strokes'][0].get('id')
+        assert os.path.isfile(srv._ink_page_path(legacy_bid, 3))
+        assert not os.path.exists(legacy_path)
+        assert os.path.isfile(os.path.join(srv.PDF_INK_DIR, f'{legacy_bid}.legacy-v1.bak'))
+        print('[PASS] v1.0.2 monolithic ink lossless migration')
+
         # 5. Cascade delete
         urllib.request.urlopen(urllib.request.Request(f'{base}/api/books/{bid}', method='DELETE')).read()
         with urllib.request.urlopen(f'{base}/api/highlights?book_id={bid}') as r:
@@ -218,11 +310,50 @@ def test_end_to_end():
         httpd.server_close()
         srv.STORAGE_CONFIG_FILE = orig_storage_cfg
         srv.SECRETS_FILE = orig_secrets_file
+        srv.DATA_LOCATION_FILE = orig_loc_file
         srv._apply_data_dir(orig_data_dir)
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+def test_auto_exit_policy():
+    """Missing/stale heartbeats must never kill a page that may still be open."""
+    import server as srv
+    with srv._LOCK:
+        srv._CLIENTS.clear()
+        srv._LAST_BYE_TS = 0.0
+        srv._RESUME_PENDING_UNTIL = 0.0
+        srv._HAS_SEEN_CLIENT = False
+    assert srv.should_auto_exit(grace_sec=3.0, stale_sec=45.0) is False
+    srv.client_ping('c_sleep_test')
+    with srv._LOCK:
+        srv._CLIENTS['c_sleep_test'] = time.monotonic() - 7200  # simulate a 2h sleep
+    assert srv.should_auto_exit(grace_sec=3.0, stale_sec=45.0) is False
+    srv.client_ping('c_sleep_test')  # page resumes before any exit decision
+    srv.client_bye('c_sleep_test')
+    assert srv.should_auto_exit(grace_sec=3.0, stale_sec=45.0) is False
+    with srv._LOCK:
+        srv._LAST_BYE_TS -= 4
+    assert srv.should_auto_exit(grace_sec=3.0, stale_sec=45.0) is True
+
+    # Reopen at second 2.9: launcher revive must cancel shutdown before browser
+    # startup, then the new page's first ping completes the handshake.
+    srv._LAST_BYE_TS = time.monotonic() - 2.9
+    assert srv.server_revive() is True
+    assert srv.should_auto_exit(grace_sec=3.0, stale_sec=45.0, resume_sec=30.0) is False
+    with srv._LOCK:
+        srv._RESUME_PENDING_UNTIL = time.monotonic() - 0.01
+    assert srv.should_auto_exit(grace_sec=3.0, stale_sec=45.0, resume_sec=30.0) is True
+    srv.client_ping('c_reloaded')  # first ping completes revival
+    assert srv.should_auto_exit(grace_sec=3.0, stale_sec=45.0) is False
+    with srv._LOCK:
+        srv._CLIENTS.clear()
+        srv._LAST_BYE_TS = 0.0
+        srv._RESUME_PENDING_UNTIL = 0.0
+    print('[PASS] Explicit-goodbye auto-exit, stale-heartbeat safety & reopen revival handshake')
+
+
 if __name__ == '__main__':
     test_dom_ids()
+    test_auto_exit_policy()
     test_end_to_end()
     print('ALL SMOKE TESTS PASSED')

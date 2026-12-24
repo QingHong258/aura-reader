@@ -6,12 +6,12 @@
 
 <p align="center">
   <strong>极简、羽毛级、零绑定的本地桌面电子书阅读器</strong><br />
-  <sub>纯源码仅 ~220 KB · 无 Electron 巨型框架 · 支持 EPUB / PDF / TXT / Markdown · PDF 自由画笔批注与导出 · 流式翻译 · AI 共读 · Edge TTS 朗读</sub>
+  <sub>纯源码仅 ~280 KB · 无 Electron 巨型框架 · 支持 EPUB / PDF / TXT / Markdown · PDF 自由画笔批注与导出 · 流式翻译 · AI 共读 · Edge TTS 朗读</sub>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.0.2-2c6d4e" alt="Version" />
-  <img src="https://img.shields.io/badge/Source%20Code-220%20KB-4fa67a" alt="Code Size" />
+  <img src="https://img.shields.io/badge/Version-v1.0.3-2c6d4e" alt="Version" />
+  <img src="https://img.shields.io/badge/Source%20Code-280%20KB-4fa67a" alt="Code Size" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab" alt="Python" />
   <img src="https://img.shields.io/badge/License-AGPL--3.0-8b5638" alt="License" />
 </p>
@@ -23,7 +23,7 @@
 
 ## 核心特性
 
-- **极速轻量，拒绝臃肿**：全套前后端纯原生代码仅 **~220 KB**（零 React / Vue / Electron / PDF.js），Windows 绿色版压缩包仅 **~30 MB**，复用系统 Edge / Chrome 独立窗口（关闭窗口自动退出后台服务，无 Edge/Chrome 时自动回退默认浏览器），后端 3 本书 LRU 内存上限。
+- **极速轻量，拒绝臃肿**：全套前后端纯原生代码仅 **~280 KB**（零 React / Vue / Electron / PDF.js），Windows 绿色版压缩包仅 **~30 MB**，复用系统 Edge / Chrome 独立窗口（关闭窗口自动退出后台服务，无 Edge/Chrome 时自动回退默认浏览器），后端 3 本书 LRU 内存上限。
 - **多格式阅读与大 PDF 秒开**：
   - 原生支持 **EPUB / PDF / TXT / Markdown**，直接拖入窗口即可导入；
   - **PDF 按章懒加载**：实测 1,090 页大部头 PDF 从 24 秒优化至 **~0.26 秒秒开**；
@@ -34,7 +34,7 @@
   - **独立左侧目录 + 全书关键词搜索**（懒加载 PDF 同样支持 100% 全书检索）；
   - **轻量多书标签栏**（最多同时挂 5 本书，零多余 DOM 内存）；
   - **三套精选皮肤**：`暖素纸` / `护眼绿` / `暗夜`（夜间模式自动柔和降亮 PDF 原版页）；
-  - **三色荧光笔与批注**：晴蓝（重点）· 玫红（摘录）· 亮黄（疑问），一键导出 Markdown；
+  - **三色荧光笔与批注**：晴蓝（重点）· 玫红（摘录）· 亮黄（疑问），支持跨段落选择并逐段精确恢复高亮，一键导出 Markdown；
   - 精确记忆滚动位置、右侧功能栏支持拖动调宽、书库按最近阅读自动置顶、等宽数字排版、`← / → / Esc` 快捷键。
 - **零额外配置的 AI 共读与流式翻译**：
   - 接入任意 **OpenAI 兼容接口**（DeepSeek / 智谱 / OpenAI / 本地 Ollama 等），支持 `/v1`、`/v3`、`/v4` 自动路径识别；
@@ -42,13 +42,18 @@
   - **右侧 AI 聊书**：支持轻量 Markdown 渲染、按书自动保存最近 20 条记录、一键 **`复制对话`**。
 - **免费高拟真语音朗读（Edge TTS）**：支持多款中英文自然语音、语速调节、**划词读选段**，以及开启朗读栏后**单击任意段落开始连读**。
 - **数据完全归你所有**：所有书籍、封面与 JSON 笔记均存在本地，支持在书库 **`⚙ 数据目录`** 中一键迁移整个数据目录（方便接入 OneDrive / 坚果云同步，AI API Key 独立保存在本机应用目录中，不会随数据目录上传云盘）、一键清理临时缓存，以及页脚手动 **`检查更新`**（连接 GitHub Releases，绝不静默弹窗）。
+- **批注可靠保存（v1.0.3）**：PDF 原版页采用「手动保存（顶栏保存图标 / `Ctrl+S`）+ 每 30 秒自动保存」，离开或切书前提供三选一提醒；按页独立保存并自动保留 `.bak` 备份，支持多窗口同页自动合并；全阅读模式统一顶栏保存状态，失败时标红并可一键重试；后台仅在明确关窗后宽限退出，电脑休眠或切屏不再误杀；支持跨版本自动记住数据目录位置。
+- **版本更新小报**：升级后首次打开自动显示本版本更新内容，点“知道了”后把已读版本记入当前书库的 `settings.json`，同一份数据里不再重复打扰；重新解压到新的数据目录可重新看到提示。书库页脚“更新内容”可随时回看，从旧版本升级时会合并展示跨过的版本说明。
+- **选择数据目录更可靠**：Windows 文件夹选择器使用真实显示的置顶 owner 窗口并主动切到前台，避免被浏览器窗口盖住后找不到。
+- **划线与批注可随手清理**：阅读侧栏和首页“全部划线”的每条记录都有同一枚线性垃圾桶按钮；确认框只保留标题、摘录与取消／删除。成功后立即重取服务端列表并刷新正文、侧栏和当前弹窗，不用重开；失败保留原记录。
+- **删除范围说清楚**：删单条划线只影响软件内记录与未来导出，已导出的 Markdown／PDF 不变；删整本书只删书库副本、进度、划线和手写，原始导入文件与已导出成品不受影响。
 
 ---
 
 ## 快速开始
 
 ### 方式一：Windows 绿色免安装版（推荐普通用户）
-1. 前往本仓库右侧 **[Releases](../../releases)** 下载 `灵光阅读-v1.0.2-绿色免安装版.zip`；
+1. 前往本仓库右侧 **[Releases](../../releases)** 下载 `v1.0.3.zip`；
 2. 完整解压到任意目录，双击 **`灵光阅读.exe`** 即可使用（无需安装 Python）；
 3. 首次运行如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」即可。
 
@@ -71,13 +76,13 @@ python launcher.py
 pip install pyinstaller
 powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1
 ```
-打包脚本会自动压缩内嵌静态前端、剔除未使用的 PyMuPDF 可选模型与 Tk 运行时、写入 `.exe` 版本与版权属性，并在 `dist/` 下生成纯净的 `灵光阅读-v1.0.2-绿色免安装版.zip`（绝不包含本地 `data/` 与 `storage.json`）。
+打包脚本会自动压缩内嵌静态前端、剔除未使用的 PyMuPDF 可选模型与 Tk 运行时、写入 `.exe` 版本与版权属性，并在 `dist/` 下生成纯净的 `灵光阅读-v1.0.3-绿色免安装版.zip`（绝不包含本地 `data/` 与 `storage.json`）。
 
 ### 运行自动化回归测试
 ```bash
 python tests/test_smoke.py
 ```
-测试会自动在临时目录与随机端口上启动隔离实例，验证 DOM ID 完整性、PDF 上传/懒加载/重排/搜索/JPEG 渲染、三色批注导出、存储安全校验与级联删除。
+测试会自动在临时目录与随机端口上启动隔离实例，验证 DOM ID 完整性、PDF 上传/懒加载/重排/搜索/JPEG 渲染、三色批注导出、存储安全校验、明确告别式自动退出、按页版本冲突、`.bak` 灾难恢复、旧批注无损迁移与级联删除。
 
 ---
 

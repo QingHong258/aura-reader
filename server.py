@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import edge_tts
 from parsers import parse_book, parse_pdf_chapter
 
-APP_VERSION = '1.0.2'
+APP_VERSION = '1.0.3'
 GITHUB_REPO = 'QingHong258/aura-reader'
 
 if getattr(sys, 'frozen', False):
@@ -62,8 +62,34 @@ def _apply_data_dir(target_dir: str):
         os.makedirs(d, exist_ok=True)
 
 
+def _default_data_location_file() -> str:
+    override = os.environ.get('AURA_DATA_LOCATION_FILE')
+    if override:
+        return os.path.abspath(override)
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+        return os.path.join(base, 'AuraReader', 'data_location.json')
+    return os.path.join(os.path.expanduser('~'), '.config', 'aura-reader', 'data_location.json')
+
+
+DATA_LOCATION_FILE = _default_data_location_file()
+
+
+def _record_data_location(target_dir: str):
+    if not target_dir or not os.path.isabs(target_dir):
+        return
+    try:
+        os.makedirs(os.path.dirname(DATA_LOCATION_FILE), exist_ok=True)
+        tmp = DATA_LOCATION_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'dataDir': os.path.abspath(target_dir)}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, DATA_LOCATION_FILE)
+    except Exception:
+        pass
+
+
 def _init_storage():
-    chosen = DEFAULT_DATA_DIR
+    chosen = None
     if os.path.isfile(STORAGE_CONFIG_FILE):
         try:
             with open(STORAGE_CONFIG_FILE, 'r', encoding='utf-8') as f:
@@ -73,25 +99,44 @@ def _init_storage():
                 chosen = cand
         except Exception:
             pass
+    if not chosen and os.path.isfile(os.path.join(DEFAULT_DATA_DIR, 'library.json')):
+        chosen = DEFAULT_DATA_DIR
+    if not chosen and os.path.isfile(DATA_LOCATION_FILE):
+        try:
+            with open(DATA_LOCATION_FILE, 'r', encoding='utf-8') as f:
+                loc = json.load(f)
+            cand = (loc.get('dataDir') or '').strip()
+            if cand and os.path.isabs(cand) and os.path.isdir(cand):
+                chosen = cand
+        except Exception:
+            pass
+    if not chosen:
+        chosen = DEFAULT_DATA_DIR
     _apply_data_dir(chosen)
+    if os.path.isfile(os.path.join(DATA_DIR, 'library.json')):
+        _record_data_location(DATA_DIR)
 
 
 _init_storage()
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _PARSED_CACHE = OrderedDict()  # book_id -> parsed dict (LRU, max 3 books)
 _PARSED_CACHE_MAX = 3
 _CLIENTS = {}          # client_id -> last_ping_monotonic
 _HAS_SEEN_CLIENT = False
 _LAST_BYE_TS = 0.0
+_RESUME_PENDING_UNTIL = 0.0  # launcher revived server, waiting for new page ping
 
 
 def client_ping(cid: str):
-    global _HAS_SEEN_CLIENT
+    global _HAS_SEEN_CLIENT, _LAST_BYE_TS, _RESUME_PENDING_UNTIL
     now = time.monotonic()
     with _LOCK:
         _HAS_SEEN_CLIENT = True
         _CLIENTS[cid or 'default'] = now
+        # A live page supersedes any earlier goodbye (reload / sleep-resume race).
+        _LAST_BYE_TS = 0.0
+        _RESUME_PENDING_UNTIL = 0.0
 
 
 def client_bye(cid: str):
@@ -102,19 +147,42 @@ def client_bye(cid: str):
         _LAST_BYE_TS = now
 
 
-def should_auto_exit(grace_sec: float = 6.0, stale_sec: float = 45.0) -> bool:
+def server_revive() -> bool:
+    """Cancel pending shutdown or reserve a short window for the new page.
+
+    The launcher calls this before opening the browser window, closing the
+    race where a reconnect arrives at second 9.9 but the browser process
+    needs longer than the remaining grace period to send its first ping.
+    """
+    global _LAST_BYE_TS, _RESUME_PENDING_UNTIL
+    with _LOCK:
+        _LAST_BYE_TS = 0.0
+        _RESUME_PENDING_UNTIL = time.monotonic() + 30.0
+        return True
+
+
+def should_auto_exit(grace_sec: float = 3.0, stale_sec: float = 300.0,
+                     resume_sec: float = 30.0) -> bool:
+    """Only an explicit goodbye may stop the backend.
+
+    Stale heartbeats are pruned so a later normal close can still clean up,
+    but a missing heartbeat alone NEVER kills a backend that may still be
+    serving an open page (sleep/minimise timer throttling must not cause data
+    loss). An orphaned backend is harmless and is reused on the next launch.
+    """
     now = time.monotonic()
     with _LOCK:
-        if not _HAS_SEEN_CLIENT:
-            return False
         expired = [k for k, ts in _CLIENTS.items() if now - ts > stale_sec]
         for k in expired:
             del _CLIENTS[k]
         if _CLIENTS:
             return False
-        if _LAST_BYE_TS > 0:
-            return (now - _LAST_BYE_TS) >= grace_sec
-        return True
+        if _RESUME_PENDING_UNTIL > 0:
+            # Give a newly launched browser a bounded window to ping. If it
+            # never appears, clean up instead of leaking an orphan forever.
+            return now >= _RESUME_PENDING_UNTIL
+        # No explicit goodbye means crash/sleep/hang: keep the process alive.
+        return _LAST_BYE_TS > 0 and (now - _LAST_BYE_TS) >= grace_sec
 
 
 def _cache_put_parsed(bid: str, parsed: dict):
@@ -135,6 +203,7 @@ DEFAULT_SETTINGS = {
     'aiSystemPrompt': '你是一位温和、博学、敏锐的共读伙伴。请紧扣用户引用的原文段落进行解释、延伸或讨论，语言自然简洁，避免空洞套话。',
     'ttsVoice': 'zh-CN-XiaoxiaoNeural',
     'ttsRate': '+0%',
+    'seenWhatsNewVersion': '',
 }
 
 TTS_VOICES = [
@@ -317,7 +386,9 @@ def _export_markdown(book_id=None) -> str:
             lbl = color_labels.get(it.get('color', 'amber'), '重点')
             quote = (it.get('quote') or '').strip()
             note = (it.get('note') or '').strip()
-            lines.append(f'> **[{lbl}]** {quote}')
+            # Multi-paragraph highlights carry newlines; keep every line in the blockquote.
+            quote_md = quote.replace('\r\n', '\n').replace('\n', '\n> ')
+            lines.append(f'> **[{lbl}]** {quote_md}')
             if note:
                 lines.append(f'>\n> *批注*：{note}')
             lines.append('')
@@ -357,17 +428,44 @@ def _pick_folder_dialog(initial_dir: str) -> str:
     init_d = initial_dir if os.path.isdir(initial_dir) else ROOT
     try:
         if os.name == 'nt':
-            ps_script = (
-                "Add-Type -AssemblyName System.Windows.Forms; "
-                "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-                "$d.Description = '选择灵光阅读数据目录'; "
-                "$d.UseDescriptionForTitle = $true; "
-                "$d.SelectedPath = $env:AURA_PICK_INIT; "
-                "$owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; "
-                "$res = if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath } else { '' }; "
-                "$owner.Dispose(); "
-                "[System.IO.File]::WriteAllText($env:AURA_PICK_OUT, $res, [System.Text.UTF8Encoding]::new($false))"
-            )
+            ps_script = r'''
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class AuraPickNative {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+}
+"@
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = '选择灵光阅读数据目录'
+$d.UseDescriptionForTitle = $true
+$d.ShowNewFolderButton = $true
+$d.SelectedPath = $env:AURA_PICK_INIT
+
+# A visible topmost owner is essential. A never-shown Form does not always
+# propagate TopMost to the native folder dialog, so Edge can cover it.
+$owner = New-Object System.Windows.Forms.Form
+$owner.Text = '灵光阅读 · 选择数据目录'
+$owner.FormBorderStyle = 'None'
+$owner.StartPosition = 'CenterScreen'
+$owner.ShowInTaskbar = $true
+$owner.TopMost = $true
+$owner.Width = 1
+$owner.Height = 1
+$owner.Opacity = 0.01
+$owner.Show()
+$owner.Activate()
+[void][AuraPickNative]::BringWindowToTop($owner.Handle)
+[void][AuraPickNative]::SetForegroundWindow($owner.Handle)
+[System.Windows.Forms.Application]::DoEvents()
+
+$res = if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath } else { '' }
+$owner.Close()
+$owner.Dispose()
+[System.IO.File]::WriteAllText($env:AURA_PICK_OUT, $res, [System.Text.UTF8Encoding]::new($false))
+'''
             env = dict(os.environ, AURA_PICK_INIT=init_d, AURA_PICK_OUT=tmp_out)
             flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
             subprocess.run(
@@ -432,8 +530,12 @@ def _switch_data_dir(new_dir: str, migrate: bool = True, cleanup_old: bool = Fal
                         dp = os.path.join(dst_sub, item)
                         if os.path.isfile(sp):
                             shutil.copy2(sp, dp)
+                        elif os.path.isdir(sp):
+                            # pdf_ink now stores per-book directories.
+                            shutil.copytree(sp, dp, dirs_exist_ok=True)
 
         _save_json(STORAGE_CONFIG_FILE, {'dataDir': new_dir})
+        _record_data_location(new_dir)
         _apply_data_dir(new_dir)
         _PARSED_CACHE.clear()
 
@@ -475,18 +577,214 @@ def _clear_caches() -> int:
     return freed
 
 
+class InkConflictError(Exception):
+    def __init__(self, current_rev: int, current_page=None):
+        super().__init__('批注页面已在另一个窗口更新')
+        self.current_rev = current_rev
+        self.current_page = current_page or {'strokes': [], 'texts': []}
+
+
+def _ink_book_dir(bid: str) -> str:
+    return os.path.join(PDF_INK_DIR, bid)
+
+
+def _ink_page_path(bid: str, pno: int) -> str:
+    return os.path.join(_ink_book_dir(bid), f'p{int(pno):06d}.json')
+
+
+def _fsync_dir(path: str):
+    """Best-effort directory fsync; Windows does not support opening dirs."""
+    if os.name == 'nt':
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _atomic_write_bytes(path: str, data: bytes):
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    tmp = f'{path}.{uuid.uuid4().hex[:10]}.tmp'
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(parent)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _atomic_write_json(path: str, data: dict, keep_backup: bool = False):
+    payload = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
+    if keep_backup and os.path.isfile(path):
+        # Write the backup first. If this fails, the primary is untouched.
+        with open(path, 'rb') as f:
+            previous = f.read()
+        _atomic_write_bytes(path + '.bak', previous)
+    _atomic_write_bytes(path, payload)
+
+
+def _normalize_ink_page(raw) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError('批注页数据必须是对象')
+    strokes_raw = raw.get('strokes', [])
+    texts_raw = raw.get('texts', [])
+    if not isinstance(strokes_raw, list) or not isinstance(texts_raw, list):
+        raise ValueError('strokes 与 texts 必须是数组')
+    strokes = []
+    for item in strokes_raw:
+        if not isinstance(item, dict):
+            continue
+        st = json.loads(json.dumps(item, ensure_ascii=False))
+        if not st.get('id'):
+            canonical = json.dumps(st, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+            st['id'] = 's' + hashlib.sha1(canonical.encode('utf-8')).hexdigest()[:16]
+        strokes.append(st)
+    texts = []
+    for item in texts_raw:
+        if not isinstance(item, dict):
+            continue
+        tb = json.loads(json.dumps(item, ensure_ascii=False))
+        if not tb.get('id'):
+            canonical = json.dumps(tb, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+            tb['id'] = 't' + hashlib.sha1(canonical.encode('utf-8')).hexdigest()[:16]
+        texts.append(tb)
+    return {'strokes': strokes, 'texts': texts}
+
+
+def _decode_ink_page(raw_bytes: bytes) -> dict:
+    obj = json.loads(raw_bytes.decode('utf-8'))
+    page = _normalize_ink_page(obj)
+    page['rev'] = max(0, int(obj.get('rev', 0)))
+    page['updatedAt'] = int(obj.get('updatedAt', 0) or 0)
+    return page
+
+
+def _read_ink_page(bid: str, pno: int):
+    """Read one page; transparently recover from .bak if the primary is hurt."""
+    fp = _ink_page_path(bid, pno)
+    if not os.path.isfile(fp):
+        return None
+    try:
+        with open(fp, 'rb') as f:
+            return _decode_ink_page(f.read())
+    except Exception:
+        bak = fp + '.bak'
+        if not os.path.isfile(bak):
+            raise
+        with open(bak, 'rb') as f:
+            recovered = _decode_ink_page(f.read())
+        # Restore the validated backup as primary before accepting new writes.
+        with open(bak, 'rb') as f:
+            _atomic_write_bytes(fp, f.read())
+        return recovered
+
+
+def _migrate_legacy_ink(bid: str):
+    """One-time lossless migration from v1.0.2 monolith to per-page files."""
+    legacy = os.path.join(PDF_INK_DIR, f'{bid}.json')
+    if not os.path.isfile(legacy):
+        return
+    with open(legacy, 'rb') as f:
+        raw_bytes = f.read()
+    obj = json.loads(raw_bytes.decode('utf-8'))
+    pages = obj.get('pages', {})
+    if not isinstance(pages, dict):
+        raise ValueError('旧批注文件 pages 字段损坏')
+    os.makedirs(_ink_book_dir(bid), exist_ok=True)
+    stamp = int(os.path.getmtime(legacy) * 1000)
+    for key, pdata in pages.items():
+        try:
+            pno = int(key)
+        except (TypeError, ValueError):
+            continue
+        if pno < 0:
+            continue
+        dest = _ink_page_path(bid, pno)
+        if os.path.isfile(dest):
+            continue
+        page = _normalize_ink_page(pdata)
+        page['rev'] = 1
+        page['updatedAt'] = stamp
+        _atomic_write_json(dest, page, keep_backup=False)
+    # Keep the original monolith under a clearly named backup, never delete it.
+    backup = os.path.join(PDF_INK_DIR, f'{bid}.legacy-v1.bak')
+    if os.path.exists(backup):
+        backup += '.' + uuid.uuid4().hex[:8]
+    os.replace(legacy, backup)
+
+
 def _get_pdf_ink(bid: str) -> dict:
-    fp = os.path.join(PDF_INK_DIR, f'{bid}.json')
-    data = _load_json(fp, {'pages': {}})
-    if not isinstance(data.get('pages'), dict):
-        data = {'pages': {}}
-    return data
+    with _LOCK:
+        _migrate_legacy_ink(bid)
+        pages = {}
+        revs = {}
+        book_dir = _ink_book_dir(bid)
+        if os.path.isdir(book_dir):
+            for name in sorted(os.listdir(book_dir)):
+                m = re.match(r'^p(\d+)\.json$', name)
+                if not m:
+                    continue
+                pno = int(m.group(1))
+                try:
+                    page = _read_ink_page(bid, pno)
+                except Exception:
+                    continue
+                if page is None:
+                    continue
+                key = str(pno)
+                pages[key] = {'strokes': page['strokes'], 'texts': page['texts']}
+                revs[key] = page['rev']
+        return {'pages': pages, '_revs': revs}
+
+
+def _save_pdf_ink_page(bid: str, pno: int, raw_page: dict, base_rev: int) -> dict:
+    if pno < 0 or pno > 1_000_000:
+        raise ValueError('无效页码')
+    with _LOCK:
+        _migrate_legacy_ink(bid)
+        current = _read_ink_page(bid, pno)
+        current_rev = int(current['rev']) if current else 0
+        if int(base_rev) != current_rev:
+            raise InkConflictError(current_rev, current)
+        page = _normalize_ink_page(raw_page)
+        page['rev'] = current_rev + 1
+        page['updatedAt'] = int(time.time() * 1000)
+        _atomic_write_json(_ink_page_path(bid, pno), page, keep_backup=True)
+        return page
 
 
 def _save_pdf_ink(bid: str, data: dict):
-    os.makedirs(PDF_INK_DIR, exist_ok=True)
-    fp = os.path.join(PDF_INK_DIR, f'{bid}.json')
-    _save_json(fp, {'pages': data.get('pages', {})})
+    """Legacy whole-book endpoint kept for compatibility/tests.
+
+    New clients save one page at a time through _save_pdf_ink_page().
+    """
+    pages = data.get('pages', {})
+    if not isinstance(pages, dict):
+        raise ValueError('pages 必须是对象')
+    revs = {}
+    with _LOCK:
+        _migrate_legacy_ink(bid)
+        for key, raw_page in pages.items():
+            pno = int(key)
+            current = _read_ink_page(bid, pno)
+            page = _normalize_ink_page(raw_page)
+            page['rev'] = (int(current['rev']) if current else 0) + 1
+            page['updatedAt'] = int(time.time() * 1000)
+            _atomic_write_json(_ink_page_path(bid, pno), page, keep_backup=True)
+            revs[str(pno)] = page['rev']
+    return revs
 
 
 def _hex_to_rgb_norm(hex_str: str):
@@ -1007,6 +1305,10 @@ class ReaderHandler(BaseHTTPRequestHandler):
         parsed_url = urllib.parse.urlparse(self.path)
         p = parsed_url.path
 
+        if p == '/api/revive':
+            server_revive()
+            return self._send_json({'ok': True, 'reservedSeconds': 30})
+
         if p == '/api/ping':
             body = self._read_json()
             client_ping(str(body.get('cid') or 'default'))
@@ -1014,6 +1316,10 @@ class ReaderHandler(BaseHTTPRequestHandler):
 
         if p == '/api/bye':
             body = self._read_json()
+            # If the page still has unsaved annotation data, keeping the
+            # backend alive is safer than obeying a premature goodbye.
+            if body.get('pending'):
+                return self._send_json({'ok': True, 'deferred': True})
             client_bye(str(body.get('cid') or 'default'))
             return self._send_json({'ok': True})
 
@@ -1060,22 +1366,45 @@ class ReaderHandler(BaseHTTPRequestHandler):
 
         if p == '/api/highlights':
             body = self._read_json()
+            ranges = []
+            if isinstance(body.get('ranges'), list):
+                for rr in body['ranges']:
+                    if not isinstance(rr, dict):
+                        continue
+                    try:
+                        r_pidx = int(rr.get('paraIdx', 0))
+                        r_start = max(0, int(rr.get('startOffset', 0)))
+                        r_end = int(rr.get('endOffset', r_start))
+                    except (TypeError, ValueError):
+                        continue
+                    r_text = str(rr.get('text') or '')
+                    if r_end <= r_start:
+                        continue
+                    ranges.append({
+                        'paraIdx': r_pidx, 'startOffset': r_start,
+                        'endOffset': r_end, 'text': r_text,
+                    })
             quote = (body.get('quote') or '').strip()
+            if not quote and ranges:
+                quote = '\n'.join(r['text'] for r in ranges).strip()
             if not body.get('bookId') or not quote:
                 return self._send_json({'error': '缺少 bookId 或原文 quote'}, 400)
+            first = ranges[0] if ranges else None
             item = {
                 'id': uuid.uuid4().hex[:12],
                 'bookId': body['bookId'],
                 'chapterIdx': int(body.get('chapterIdx', 0)),
                 'chapterTitle': body.get('chapterTitle', ''),
-                'paraIdx': int(body.get('paraIdx', 0)),
-                'startOffset': int(body.get('startOffset', 0)),
-                'endOffset': int(body.get('endOffset', len(quote))),
+                'paraIdx': int(first['paraIdx'] if first else body.get('paraIdx', 0)),
+                'startOffset': int(first['startOffset'] if first else body.get('startOffset', 0)),
+                'endOffset': int(first['endOffset'] if first else body.get('endOffset', len(quote))),
                 'quote': quote,
                 'color': body.get('color', 'blue') if body.get('color') in ('amber', 'sage', 'blue', 'red', 'coral') else 'blue',
                 'note': (body.get('note') or '').strip(),
                 'createdAt': int(time.time() * 1000),
             }
+            if ranges:
+                item['ranges'] = ranges
             with _LOCK:
                 hl = _get_highlights()
                 hl['items'].append(item)
@@ -1088,10 +1417,35 @@ class ReaderHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json()
                 with _LOCK:
-                    _save_pdf_ink(bid, body if isinstance(body, dict) else {'pages': {}})
-                return self._send_json({'ok': True})
+                    revs = _save_pdf_ink(bid, body if isinstance(body, dict) else {'pages': {}})
+                return self._send_json({'ok': True, 'revs': revs})
             except Exception as e:
                 return self._send_json({'error': f'保存笔迹失败：{e}'}, 400)
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_ink/page/(\d+)$', p)
+        if m:
+            bid, pno = m.group(1), int(m.group(2))
+            try:
+                body = self._read_json()
+                if not isinstance(body, dict):
+                    raise ValueError('请求体必须是对象')
+                saved = _save_pdf_ink_page(
+                    bid, pno, body.get('page') or {}, int(body.get('baseRev', 0))
+                )
+                return self._send_json({
+                    'ok': True, 'page': pno, 'rev': saved['rev'],
+                    'savedAt': saved['updatedAt'],
+                })
+            except InkConflictError as e:
+                return self._send_json({
+                    'error': str(e), 'code': 'INK_CONFLICT', 'rev': e.current_rev,
+                    'page': {
+                        'strokes': e.current_page.get('strokes', []),
+                        'texts': e.current_page.get('texts', []),
+                    },
+                }, 409)
+            except Exception as e:
+                return self._send_json({'error': f'保存批注页失败：{e}'}, 400)
 
         if p == '/api/storage/pick':
             try:
@@ -1299,6 +1653,28 @@ class ReaderHandler(BaseHTTPRequestHandler):
                     item['note'] = (body['note'] or '').strip()
                 if 'color' in body and body['color'] in ('amber', 'sage', 'blue', 'red', 'coral'):
                     item['color'] = body['color']
+                if isinstance(body.get('ranges'), list):
+                    ranges = []
+                    for rr in body['ranges']:
+                        if not isinstance(rr, dict):
+                            continue
+                        try:
+                            r_pidx = int(rr.get('paraIdx', 0))
+                            r_start = max(0, int(rr.get('startOffset', 0)))
+                            r_end = int(rr.get('endOffset', r_start))
+                        except (TypeError, ValueError):
+                            continue
+                        if r_end <= r_start:
+                            continue
+                        ranges.append({
+                            'paraIdx': r_pidx, 'startOffset': r_start,
+                            'endOffset': r_end, 'text': str(rr.get('text') or ''),
+                        })
+                    if ranges:
+                        item['ranges'] = ranges
+                        item['paraIdx'] = ranges[0]['paraIdx']
+                        item['startOffset'] = ranges[0]['startOffset']
+                        item['endOffset'] = ranges[0]['endOffset']
                 _save_json(HIGHLIGHTS_FILE, hl)
             return self._send_json({'item': item})
 
@@ -1340,6 +1716,17 @@ class ReaderHandler(BaseHTTPRequestHandler):
             ink_file = os.path.join(PDF_INK_DIR, f'{bid}.json')
             if os.path.exists(ink_file):
                 os.remove(ink_file)
+            if os.path.isdir(PDF_INK_DIR):
+                legacy_prefix = f'{bid}.legacy-v1.bak'
+                for fn in os.listdir(PDF_INK_DIR):
+                    if fn == legacy_prefix or fn.startswith(legacy_prefix + '.'):
+                        try:
+                            os.remove(os.path.join(PDF_INK_DIR, fn))
+                        except OSError:
+                            pass
+            ink_dir = _ink_book_dir(bid)
+            if os.path.isdir(ink_dir):
+                shutil.rmtree(ink_dir, ignore_errors=True)
             return self._send_json({'ok': True})
 
         m = re.match(r'^/api/highlights/([a-zA-Z0-9_-]+)$', p)
