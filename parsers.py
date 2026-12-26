@@ -40,6 +40,8 @@ class _ChapterHTMLSanitizer(HTMLParser):
         self.cur_tag = None
         self.cur_parts = []
         self.cur_text = []
+        self.cur_anchors = []
+        self.pending_anchors = []
 
     def _flush(self):
         if self.cur_tag is None:
@@ -47,14 +49,20 @@ class _ChapterHTMLSanitizer(HTMLParser):
         raw_text = _clean_ws(''.join(self.cur_text))
         raw_html = ''.join(self.cur_parts).strip()
         if raw_text:
+            anchors = self.pending_anchors + self.cur_anchors
             self.blocks.append({
                 'tag': self.cur_tag,
                 'html': raw_html,
                 'text': raw_text,
+                'anchors': anchors,
             })
+            self.pending_anchors = []
+        elif self.cur_anchors:
+            self.pending_anchors.extend(self.cur_anchors)
         self.cur_tag = None
         self.cur_parts = []
         self.cur_text = []
+        self.cur_anchors = []
 
     def handle_starttag(self, tag, attrs):
         t = tag.lower()
@@ -63,6 +71,13 @@ class _ChapterHTMLSanitizer(HTMLParser):
             return
         if self.skip_depth > 0:
             return
+        for k, v in attrs:
+            if k and k.lower() == 'id' and v and v.strip():
+                aid = v.strip()
+                if self.cur_tag is not None:
+                    self.cur_anchors.append(aid)
+                else:
+                    self.pending_anchors.append(aid)
         if t in ('img', 'image') and self.img_resolver:
             amap = {k.lower(): v for k, v in attrs if k and v}
             src = amap.get('src') or amap.get('xlink:href') or amap.get('href') or ''
@@ -177,6 +192,13 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
         opf_dir = posixpath.dirname(opf_path)
         opf_root = ET.fromstring(zf.read(opf_path))
 
+        def _norm_epub_href(base_dir: str, raw_path: str) -> str:
+            joined = posixpath.normpath(posixpath.join(base_dir, raw_path))
+            if joined in names:
+                return joined
+            unq = posixpath.normpath(posixpath.join(base_dir, urllib.parse.unquote(raw_path)))
+            return unq if unq in names else joined
+
         manifest = {}  # id -> dict(href, media_type, properties)
         spine_ids = []
         cover_id = None
@@ -193,7 +215,7 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
                 cover_id = el.attrib['content']
             elif tag == 'item' and el.attrib.get('id') and el.attrib.get('href'):
                 manifest[el.attrib['id']] = {
-                    'href': posixpath.normpath(posixpath.join(opf_dir, el.attrib['href'].split('#', 1)[0])),
+                    'href': _norm_epub_href(opf_dir, el.attrib['href'].split('#', 1)[0]),
                     'media_type': el.attrib.get('media-type', ''),
                     'properties': el.attrib.get('properties', ''),
                 }
@@ -242,6 +264,7 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
                             continue
                         label_txt = None
                         src_href = None
+                        src_frag = ''
                         for ch in el:
                             ct = _strip_ns(ch.tag)
                             if ct == 'navLabel':
@@ -250,7 +273,9 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
                                         label_txt = _clean_ws(t_el.text)
                                         break
                             elif ct == 'content' and ch.attrib.get('src'):
-                                src_href = posixpath.normpath(posixpath.join(ncx_dir, ch.attrib['src'].split('#', 1)[0]))
+                                parts = ch.attrib['src'].split('#', 1)
+                                src_href = _norm_epub_href(ncx_dir, parts[0])
+                                src_frag = urllib.parse.unquote(parts[1]).strip() if len(parts) > 1 else ''
                         if src_href and label_txt and src_href not in toc_labels:
                             toc_labels[src_href] = label_txt
                         children = _walk_navpoints(el, depth + 1)
@@ -258,6 +283,7 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
                             out_nodes.append({
                                 'title': label_txt[:100],
                                 'href': src_href or '',
+                                'frag': src_frag,
                                 'level': depth,
                                 'children': children,
                             })
@@ -275,17 +301,29 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
             try:
                 nav_dir = posixpath.dirname(nav_item['href'])
                 nav_html = _read_text_auto(zf.read(nav_item['href']))
+                use_nav_outline = not raw_epub_outline
                 for m in re.finditer(r'<a[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', nav_html, re.S | re.I):
-                    href = posixpath.normpath(posixpath.join(nav_dir, m.group(1).split('#', 1)[0]))
+                    parts = m.group(1).split('#', 1)
+                    href = _norm_epub_href(nav_dir, parts[0])
+                    frag = urllib.parse.unquote(parts[1]).strip() if len(parts) > 1 else ''
                     lbl = _clean_ws(re.sub(r'<[^>]+>', '', html.unescape(m.group(2))))
                     if href and lbl and href not in toc_labels:
                         toc_labels[href] = lbl
+                    if use_nav_outline and href and lbl:
+                        raw_epub_outline.append({
+                            'title': lbl[:100],
+                            'href': href,
+                            'frag': frag,
+                            'level': 1,
+                            'children': [],
+                        })
             except Exception:
                 pass
 
         # 4. Parse spine chapters
         names_lower = {n.lower(): n for n in names}
         href_to_ch_idx = {}
+        ch_anchors = {}  # ch_idx -> { anchor_id: paraIdx }
         for idref in spine_ids:
             item = manifest.get(idref)
             if not item or item['href'] not in names:
@@ -318,6 +356,16 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
             ch_html, paras = _blocks_to_html_and_paras(blocks)
             ch_idx = len(chapters)
             href_to_ch_idx[item['href']] = ch_idx
+            amap = {}
+            p_cur = 0
+            for blk in blocks:
+                if blk.get('non_para'):
+                    continue
+                for aid in blk.get('anchors') or ():
+                    if aid not in amap:
+                        amap[aid] = p_cur
+                p_cur += 1
+            ch_anchors[ch_idx] = amap
             chapters.append({
                 'idx': ch_idx,
                 'title': ch_title,
@@ -329,7 +377,7 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
     if not chapters:
         raise ValueError('未能从 EPUB 中提取到可读正文内容')
 
-    # Map EPUB outline tree to chapter indices
+    # Map EPUB outline tree to chapter indices (and intra-chapter anchor paraIdx)
     _oid = [0]
     def _bind_epub_outline(nodes):
         bound = []
@@ -341,18 +389,23 @@ def parse_epub(file_path: str, book_id: str, covers_dir: str, default_title: str
             if cidx is None:
                 continue
             _oid[0] += 1
-            bound.append({
+            entry = {
                 'id': f'e{_oid[0]}',
                 'title': nd['title'],
                 'level': nd['level'],
                 'chapterIdx': cidx,
                 'children': children,
-            })
+            }
+            frag = nd.get('frag') or ''
+            if frag and frag in ch_anchors.get(cidx, {}):
+                entry['paraIdx'] = ch_anchors[cidx][frag]
+            bound.append(entry)
         return bound
 
     epub_outline = _bind_epub_outline(raw_epub_outline)
     has_nested = any(n['children'] for n in epub_outline)
-    if not has_nested:
+    has_anchor = any('paraIdx' in n for n in epub_outline)
+    if not (has_nested or has_anchor or len(epub_outline) > len(chapters)):
         epub_outline = []
 
     return {

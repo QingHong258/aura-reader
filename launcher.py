@@ -119,6 +119,8 @@ def main():
                 break
     except KeyboardInterrupt:
         httpd.shutdown()
+    finally:
+        aura_server.cleanup_temp_cache()
 
 
 if __name__ == '__main__':

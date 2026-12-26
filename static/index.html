@@ -731,22 +731,28 @@
   }
   .pdf-orig-card.tool-text .pdf-text-layer { pointer-events: auto; cursor: text; }
   .pdf-free-text {
-    position: absolute; pointer-events: auto; max-width: 46%; min-width: 40px;
+    position: absolute; pointer-events: auto; max-width: 94%; min-width: 40px; box-sizing: border-box;
     padding: 3px 22px 3px 7px; border-radius: 6px;
     background: rgba(255, 253, 245, 0.88); border: 1px dashed rgba(120, 110, 95, 0.45);
     font-size: 14px; font-weight: 600; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
     cursor: move; user-select: none; box-shadow: 0 2px 8px rgba(0,0,0,0.08);
   }
+  .pdf-free-text:not(.has-w) { max-width: 46%; }
   .pdf-free-text:hover { border-style: solid; border-color: var(--accent); }
+  .pdf-free-text .ft-resize {
+    position: absolute; top: 4px; right: -3px; bottom: 4px; width: 7px; cursor: ew-resize;
+    border-radius: 3px;
+  }
+  .pdf-free-text:hover .ft-resize:hover { background: var(--accent-soft); }
   .pdf-free-text .ft-del {
     position: absolute; top: 2px; right: 3px; width: 16px; height: 16px; border-radius: 4px;
     font-size: 10px; color: #777; display: none; align-items: center; justify-content: center;
-    background: rgba(255,255,255,0.9);
+    background: rgba(255,255,255,0.9); z-index: 2;
   }
   .pdf-free-text:hover .ft-del { display: inline-flex; }
   .pdf-free-text .ft-del:hover { background: #d93f52; color: #fff; }
   .pdf-free-editor {
-    position: absolute; z-index: 12; pointer-events: auto; min-width: 180px; max-width: 46%;
+    position: absolute; z-index: 12; pointer-events: auto; min-width: 180px; max-width: 94%;
     box-sizing: border-box; overflow-y: auto; max-height: 60vh;
     padding: 4px 8px; border-radius: 7px; font-size: 14px; font-weight: 600; line-height: 1.45;
     background: #fffdf8; border: 2px solid var(--accent); outline: none;
@@ -816,7 +822,7 @@
     </div>
   </main>
   <footer class="lib-footer">
-    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.4</span> · <button class="link-btn" id="btn-whats-new">更新内容</button> · <button class="link-btn" id="btn-check-update">检查更新</button>
+    作者: 清泓 · bilibili: 清泓也 · Co-built with 她的吉米奈猫 · 2027 · <span id="app-ver-label">v1.0.5</span> · <button class="link-btn" id="btn-whats-new">更新内容</button> · <button class="link-btn" id="btn-check-update">检查更新</button>
   </footer>
 </section>
 
@@ -1037,13 +1043,25 @@
 <div class="modal-mask" id="all-hl-modal">
   <div class="modal" style="max-width:640px; max-height:82vh;">
     <div style="display:flex; justify-content:space-between; align-items:center;">
-      <h4>全部划线与批注</h4>
+      <h4>全部划线与批注 <span id="all-hl-count" style="font-size:12px; font-weight:500; color:var(--ink-3); font-variant-numeric:tabular-nums;"></span></h4>
       <div style="display:flex; gap:8px;">
         <button class="btn" id="btn-export-all-hl">导出 Markdown</button>
         <button class="btn" onclick="closeModal('all-hl-modal')">关闭</button>
       </div>
     </div>
-    <div id="all-hl-list" style="overflow-y:auto; display:flex; flex-direction:column; gap:10px; max-height:60vh;"></div>
+    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+      <input id="all-hl-search" placeholder="搜索摘录、批注、书名或章节…" style="flex:1; min-width:170px; padding:6px 10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font-size:12.5px; outline:none;" />
+      <select id="all-hl-book" style="max-width:190px; padding:6px 8px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font-size:12.5px; outline:none;">
+        <option value="all">全部书籍</option>
+      </select>
+    </div>
+    <div class="pills" id="all-hl-colors" style="gap:6px;">
+      <button class="pill active" data-all-hl-color="all" style="padding:3px 10px; font-size:12px;">全部</button>
+      <button class="pill" data-all-hl-color="blue" style="padding:3px 10px; font-size:12px;">重点</button>
+      <button class="pill" data-all-hl-color="red" style="padding:3px 10px; font-size:12px;">摘录</button>
+      <button class="pill" data-all-hl-color="amber" style="padding:3px 10px; font-size:12px;">疑问</button>
+    </div>
+    <div id="all-hl-list" style="overflow-y:auto; display:flex; flex-direction:column; gap:10px; max-height:54vh;"></div>
   </div>
 </div>
 
@@ -1544,9 +1562,13 @@ async function openBook(bookId, jump = null) {
   renderBookTabs();
 
   const savedCh = existingTab.chapterIdx ?? (state.currentBook.progress?.chapterIdx || 0);
-  const targetCh = (jump && typeof jump.chapterIdx === 'number') ? jump.chapterIdx : savedCh;
+  let targetCh = (jump && typeof jump.chapterIdx === 'number') ? jump.chapterIdx : savedCh;
+  if (jump && typeof jump.pageIdx === 'number' && typeof jump.chapterIdx !== 'number') {
+    const owner = state.toc.find((c) => typeof c.pageStart === 'number' && jump.pageIdx >= c.pageStart && jump.pageIdx <= c.pageEnd);
+    targetCh = owner ? owner.idx : 0;
+  }
   const savedScroll = existingTab.scrollTop || state.currentBook.progress?.scrollTop || 0;
-  const effectiveJump = (jump && (typeof jump.paraIdx === 'number' || typeof jump.scrollTop === 'number'))
+  const effectiveJump = (jump && (typeof jump.paraIdx === 'number' || typeof jump.scrollTop === 'number' || typeof jump.pageIdx === 'number'))
     ? jump
     : (savedScroll > 0 ? { scrollTop: savedScroll } : null);
   await loadChapter(Math.min(targetCh, Math.max(0, state.toc.length - 1)), effectiveJump);
@@ -1781,6 +1803,7 @@ function loadPdfInkForBook(bookId) {
       state.pdfInkLoadError = '';
       if (state.pdfViewMode === 'original') renderAllPdfInkLayers();
       updateInkSaveUI();
+      if (state.drawerTab === 'highlights') renderDrawer();
     })
     .catch((e) => {
       if (state.currentBook?.id !== bookId) return;
@@ -2296,9 +2319,11 @@ function undoPdfInk() {
     const idx = pd.texts.findIndex((t) => t.id === last.item.id);
     if (idx !== -1) pd.texts.splice(idx, 1);
     renderPdfPageTexts(last.pageIdx);
+    if (state.drawerTab === 'highlights') renderDrawer();
   } else if (last.kind === 'del_text') {
     pd.texts.push(last.item);
     renderPdfPageTexts(last.pageIdx);
+    if (state.drawerTab === 'highlights') renderDrawer();
   } else if (last.kind === 'erase') {
     pd.strokes.push(...last.items);
     renderPdfPageInk(last.pageIdx);
@@ -2316,10 +2341,12 @@ function redoPdfInk() {
   } else if (item.kind === 'text') {
     pd.texts.push(item.item);
     renderPdfPageTexts(item.pageIdx);
+    if (state.drawerTab === 'highlights') renderDrawer();
   } else if (item.kind === 'del_text') {
     const idx = pd.texts.findIndex((t) => t.id === item.item.id);
     if (idx !== -1) pd.texts.splice(idx, 1);
     renderPdfPageTexts(item.pageIdx);
+    if (state.drawerTab === 'highlights') renderDrawer();
   } else if (item.kind === 'erase') {
     const rmSet = new Set(item.items);
     pd.strokes = pd.strokes.filter((s) => !rmSet.has(s));
@@ -2365,11 +2392,12 @@ function renderPdfPageTexts(pno) {
   layer.innerHTML = '';
   for (const tb of texts) {
     const el = document.createElement('div');
-    el.className = 'pdf-free-text';
+    el.className = 'pdf-free-text' + (tb.w ? ' has-w' : '');
     el.style.left = (tb.x * 100).toFixed(2) + '%';
     el.style.top = (tb.y * 100).toFixed(2) + '%';
+    if (tb.w) el.style.width = (Math.min(0.98 - tb.x, tb.w) * 100).toFixed(2) + '%';
     el.style.color = tb.color || '#e0455a';
-    el.innerHTML = `<span>${escapeHtml(tb.text)}</span><button class="ft-del" title="删除文字">✕</button>`;
+    el.innerHTML = `<span>${escapeHtml(tb.text)}</span><button class="ft-del" title="删除文字">✕</button><span class="ft-resize" title="拖动调节宽度"></span>`;
     el.querySelector('.ft-del').addEventListener('click', (e) => {
       e.stopPropagation();
       const pd = ensurePageInk(pno);
@@ -2378,23 +2406,50 @@ function renderPdfPageTexts(pno) {
       state.pdfInkRedo = [];
       renderPdfPageTexts(pno);
       scheduleSavePdfInk(pno);
+      if (state.drawerTab === 'highlights') renderDrawer();
+    });
+    el.querySelector('.ft-resize').addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const lRect = layer.getBoundingClientRect();
+      const startX = e.clientX;
+      const origW = tb.w || (el.offsetWidth / Math.max(1, lRect.width));
+      let resized = false;
+      const onMove = (ev) => {
+        const dx = (ev.clientX - startX) / Math.max(1, lRect.width);
+        const maxW = Math.max(0.12, 0.98 - tb.x);
+        const nextW = Math.max(0.10, Math.min(maxW, origW + dx));
+        if (Math.abs(nextW - origW) > 0.003) resized = true;
+        tb.w = Math.round(nextW * 10000) / 10000;
+        el.classList.add('has-w');
+        el.style.width = (tb.w * 100).toFixed(2) + '%';
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        if (resized) scheduleSavePdfInk(pno);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
     });
     el.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.ft-resize')) return;
       e.stopPropagation();
       openFreeTextEditor(pno, layer, tb.x, tb.y, tb, el);
     });
     el.addEventListener('mousedown', (e) => {
-      if (e.target.closest('.ft-del')) return;
+      if (e.target.closest('.ft-del') || e.target.closest('.ft-resize')) return;
       e.stopPropagation();
       const lRect = layer.getBoundingClientRect();
       const startX = e.clientX, startY = e.clientY;
       const origX = tb.x, origY = tb.y;
+      const maxX = Math.max(0.01, Math.min(0.88, 0.98 - (tb.w || 0.10)));
       let moved = false;
       const onMove = (ev) => {
         const dx = (ev.clientX - startX) / Math.max(1, lRect.width);
         const dy = (ev.clientY - startY) / Math.max(1, lRect.height);
         if (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002) moved = true;
-        tb.x = Math.max(0.01, Math.min(0.88, origX + dx));
+        tb.x = Math.max(0.01, Math.min(maxX, origX + dx));
         tb.y = Math.max(0.01, Math.min(0.92, origY + dy));
         el.style.left = (tb.x * 100).toFixed(2) + '%';
         el.style.top = (tb.y * 100).toFixed(2) + '%';
@@ -2418,12 +2473,17 @@ function openFreeTextEditor(pno, layer, nx, ny, existing = null, sourceEl = null
   ta.placeholder = '输入批注文字（失焦或 Ctrl+Enter 保存）';
   ta.style.left = (nx * 100).toFixed(2) + '%';
   ta.style.top = (ny * 100).toFixed(2) + '%';
+  ta.style.maxWidth = Math.max(14, (0.98 - nx) * 100).toFixed(2) + '%';
   ta.style.color = existing ? (existing.color || state.pdfInkColor) : state.pdfInkColor;
   ta.value = existing ? existing.text : '';
-  if (sourceEl) {
+  const lWidth = Math.max(1, layer.getBoundingClientRect().width);
+  if (existing && existing.w) {
+    ta.style.width = Math.round(existing.w * lWidth) + 'px';
+  } else if (sourceEl) {
     ta.style.width = Math.max(180, sourceEl.offsetWidth + 4) + 'px';
-    sourceEl.style.visibility = 'hidden';
   }
+  if (sourceEl) sourceEl.style.visibility = 'hidden';
+  const initTaW = ta.style.width;
   const autoResize = () => {
     ta.style.height = 'auto';
     ta.style.height = Math.max(54, ta.scrollHeight + 4) + 'px';
@@ -2433,22 +2493,28 @@ function openFreeTextEditor(pno, layer, nx, ny, existing = null, sourceEl = null
     if (done) return;
     done = true;
     const val = ta.value.trim();
+    const curWpx = ta.offsetWidth;
+    const userResizedW = ta.style.width && ta.style.width !== initTaW;
+    const normW = Math.round(Math.max(0.10, Math.min(Math.max(0.12, 0.98 - nx), curWpx / lWidth)) * 10000) / 10000;
     ta.remove();
     const pd = ensurePageInk(pno);
     if (existing) {
       if (val) {
         existing.text = val;
+        if (userResizedW) existing.w = normW;
       } else {
         pd.texts = pd.texts.filter((x) => x.id !== existing.id);
       }
     } else if (val) {
       const item = { id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), x: nx, y: ny, text: val, color: state.pdfInkColor, size: 0.02 };
+      if (userResizedW) item.w = normW;
       pd.texts.push(item);
       state.pdfInkUndo.push({ pageIdx: pno, kind: 'text', item });
       state.pdfInkRedo = [];
     }
     renderPdfPageTexts(pno);
     scheduleSavePdfInk(pno);
+    if (state.drawerTab === 'highlights') renderDrawer();
   };
   ta.addEventListener('input', autoResize);
   ta.addEventListener('blur', commit);
@@ -3238,7 +3304,36 @@ $('delete-hl-cancel').addEventListener('click', () => closeDeleteHlDialog(false)
 $('delete-hl-confirm').addEventListener('click', () => closeDeleteHlDialog(true));
 async function deleteHighlightById(id) {
   const target = state.highlights.find((x) => x.id === id)
-    || state.allHighlights.find((x) => x.id === id) || null;
+    || state.allHighlights.find((x) => x.id === id)
+    || _getCurrentPdfFreeTexts().find((x) => x.id === id) || null;
+  if (target?.kind === 'pdf_text') {
+    const pno = target.pageIdx;
+    const tid = target.textId;
+    if (state.currentBook?.id === target.bookId && state.pdfInkStatus === 'ready') {
+      const pd = ensurePageInk(pno);
+      const removed = pd.texts.find((x) => x.id === tid);
+      if (removed) {
+        pd.texts = pd.texts.filter((x) => x.id !== tid);
+        state.pdfInkUndo.push({ pageIdx: pno, kind: 'del_text', item: removed });
+        state.pdfInkRedo = [];
+        renderPdfPageTexts(pno);
+        scheduleSavePdfInk(pno);
+        await flushPdfInkSave('manual');
+      }
+    } else {
+      const res = await trackSoftSave(() => api(`/api/books/${encodeURIComponent(target.bookId)}/pdf_ink/text/${pno}/${encodeURIComponent(tid)}`, { method: 'DELETE' }));
+      if (!res.ok) {
+        toast(`删除失败：${res.error}`, 4000);
+        return false;
+      }
+    }
+    const modalWasOpen = $('all-hl-modal').classList.contains('open');
+    state.allHighlights = state.allHighlights.filter((x) => x.id !== id);
+    if (modalWasOpen) renderAllHighlights([...state.allHighlights]);
+    if (state.drawerTab === 'highlights') await renderDrawer();
+    toast('已删除页边自由批注');
+    return true;
+  }
   const deleted = await trackSoftSave(() => api(`/api/highlights/${id}`, { method: 'DELETE' }));
   if (!deleted.ok) {
     toast(`删除失败：${deleted.error}`, 4000);
@@ -3247,7 +3342,7 @@ async function deleteHighlightById(id) {
   const modalWasOpen = $('all-hl-modal').classList.contains('open');
   let latestItems = null;
   try {
-    const latest = await api('/api/highlights');
+    const latest = await api('/api/highlights?include_pdf_texts=1');
     latestItems = Array.isArray(latest.items) ? latest.items : null;
   } catch {}
   state.highlights = state.highlights.filter((x) => x.id !== id);
@@ -3375,7 +3470,7 @@ function renderToc() {
             ${hasKids
               ? `<button class="toc-caret ${collapsed ? 'collapsed' : ''}" data-toc-toggle="${escapeHtml(nd.id)}" title="${collapsed ? '展开子目录' : '收起子目录'}">${caretSvg}</button>`
               : '<span class="toc-caret-spacer"></span>'}
-            <button class="toc-item ${isAct ? 'active' : ''}" data-go-ch="${nd.chapterIdx}" data-outline-id="${escapeHtml(nd.id)}" ${typeof nd.pageIdx === 'number' ? `data-go-page="${nd.pageIdx}"` : ''}>
+            <button class="toc-item ${isAct ? 'active' : ''}" data-go-ch="${nd.chapterIdx}" data-outline-id="${escapeHtml(nd.id)}" ${typeof nd.pageIdx === 'number' ? `data-go-page="${nd.pageIdx}"` : ''} ${typeof nd.paraIdx === 'number' ? `data-go-para="${nd.paraIdx}"` : ''}>
               <span class="toc-item-label" title="${escapeHtml(nd.title)}">${escapeHtml(nd.title)}</span>
               ${metaLabel ? `<span>${metaLabel}</span>` : ''}
             </button>
@@ -3399,12 +3494,20 @@ function renderToc() {
         const ch = parseInt(b.dataset.goCh, 10);
         const hasPage = b.dataset.goPage !== undefined && b.dataset.goPage !== '';
         const pno = hasPage ? parseInt(b.dataset.goPage, 10) : null;
+        const hasPara = b.dataset.goPara !== undefined && b.dataset.goPara !== '';
+        const pidx = hasPara ? parseInt(b.dataset.goPara, 10) : null;
         state.activeOutlineId = b.dataset.outlineId || '';
         if (state.chapter?.idx === ch && pno !== null) {
           scrollToTargetPage(pno);
           renderToc();
+        } else if (state.chapter?.idx === ch && pidx !== null) {
+          scrollToTargetPara(pidx);
+          renderToc();
         } else {
-          await loadChapter(ch, pno !== null ? { pageIdx: pno, fromOutline: true } : { fromOutline: true });
+          const jump = { fromOutline: true };
+          if (pno !== null) jump.pageIdx = pno;
+          else if (pidx !== null) jump.paraIdx = pidx;
+          await loadChapter(ch, jump);
         }
         if (window.innerWidth <= 900) toggleToc(false);
       });
@@ -3515,15 +3618,58 @@ $('btn-close-drawer').addEventListener('click', closeDrawer);
   });
 })();
 
+function _inkHexToHlColor(hex) {
+  const h = String(hex || '').toLowerCase();
+  if (h === '#e0455a') return 'red';
+  if (h === '#f2b00c' || h === '#d89b14') return 'amber';
+  return 'blue';
+}
+function _getCurrentPdfFreeTexts() {
+  if (state.currentBook?.format !== 'PDF' || !state.pdfInk?.pages) return [];
+  const bid = state.currentBook.id;
+  const out = [];
+  for (const [pk, pdata] of Object.entries(state.pdfInk.pages)) {
+    const pno = parseInt(pk, 10);
+    if (!Number.isFinite(pno)) continue;
+    for (const tb of (pdata?.texts || [])) {
+      const txt = (tb?.text || '').trim();
+      if (!txt) continue;
+      out.push({
+        id: `pdftext:${bid}:${pno}:${tb.id || ''}`,
+        kind: 'pdf_text',
+        bookId: bid,
+        pageIdx: pno,
+        textId: tb.id || '',
+        chapterIdx: 0,
+        chapterTitle: `第 ${pno + 1} 页 · 页边自由批注`,
+        paraIdx: -1,
+        quote: txt,
+        note: '',
+        color: _inkHexToHlColor(tb.color),
+        _y: Number(tb.y || 0),
+      });
+    }
+  }
+  out.sort((a, b) => a.pageIdx - b.pageIdx || a._y - b._y);
+  return out;
+}
+
 async function renderDrawer() {
   const body = $('drawer-body');
 
   if (state.drawerTab === 'highlights') {
+    const allBookPdfTexts = _getCurrentPdfFreeTexts();
     if (state.hlScope === 'all') {
-      const data = await api('/api/highlights');
-      state.allHighlights = data.items || [];
+      const data = await api('/api/highlights?include_pdf_texts=1');
+      let allItems = data.items || [];
+      if (state.currentBook?.format === 'PDF' && state.pdfInkStatus === 'ready') {
+        const curBid = state.currentBook.id;
+        allItems = allItems.filter((x) => !(x.kind === 'pdf_text' && x.bookId === curBid));
+        allItems.push(...allBookPdfTexts);
+      }
+      state.allHighlights = allItems;
     }
-    const source = state.hlScope === 'all' ? state.allHighlights : state.highlights;
+    const source = state.hlScope === 'all' ? state.allHighlights : [...allBookPdfTexts, ...state.highlights];
     const filtered = source.filter((h) => state.hlColorFilter === 'all' || h.color === state.hlColorFilter);
     const bookMap = Object.fromEntries(state.books.map((b) => [b.id, b.title]));
     const exportUrl = state.hlScope === 'all' ? '/api/highlights/export' : `/api/highlights/export?book_id=${encodeURIComponent(state.currentBook.id)}`;
@@ -3531,10 +3677,10 @@ async function renderDrawer() {
     body.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
         <div class="pills">
-          <button class="pill ${state.hlScope === 'book' ? 'active' : ''}" data-scope="book">本书 (${state.highlights.length})</button>
+          <button class="pill ${state.hlScope === 'book' ? 'active' : ''}" data-scope="book">本书 (${state.highlights.length + allBookPdfTexts.length})</button>
           <button class="pill ${state.hlScope === 'all' ? 'active' : ''}" data-scope="all">全部书</button>
         </div>
-        <a class="btn" href="${exportUrl}" style="text-decoration:none; padding:4px 10px; font-size:12px;">导出 MD</a>
+        <button class="btn" id="btn-drawer-export-md" style="padding:4px 10px; font-size:12px;">导出 MD</button>
       </div>
       <div class="pills">
         ${['all', 'blue', 'red', 'amber'].map((c) => `
@@ -3543,27 +3689,59 @@ async function renderDrawer() {
       </div>
       <div id="hl-list-inner" style="display:flex; flex-direction:column; gap:10px;">
         ${filtered.length ? filtered.map((h) => `
-          <div class="hl-card" data-color="${h.color}" data-jump-bid="${h.bookId}" data-jump-ch="${h.chapterIdx}" data-jump-p="${h.paraIdx}">
+          <div class="hl-card" data-color="${h.color}" data-jump-bid="${h.bookId}" data-jump-ch="${h.chapterIdx}" data-jump-p="${h.paraIdx}" ${h.kind === 'pdf_text' ? `data-jump-pdf-page="${h.pageIdx}"` : ''}>
             <div class="hl-quote">${escapeHtml(h.quote)}</div>
             ${h.note ? `<div class="hl-note">${escapeHtml(h.note)}</div>` : ''}
             <div class="hl-meta">
               <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${state.hlScope === 'all' ? '《' + escapeHtml(bookMap[h.bookId] || '') + '》· ' : ''}${escapeHtml(h.chapterTitle || '')}</span>
               <div class="hl-actions">
-                <button data-edit-hl="${h.id}">编辑</button>
+                ${h.kind === 'pdf_text' ? '' : `<button data-edit-hl="${h.id}">编辑</button>`}
                 <button data-ask-hl="${h.id}">问AI</button>
-                <button class="hl-delete-btn" data-delete-hl="${h.id}" title="删除这条划线与批注" aria-label="删除">${HL_TRASH_SVG}</button>
+                <button class="hl-delete-btn" data-delete-hl="${h.id}" title="${h.kind === 'pdf_text' ? '删除这条页边批注' : '删除这条划线与批注'}" aria-label="删除">${HL_TRASH_SVG}</button>
               </div>
             </div>
           </div>
         `).join('') : '<div style="text-align:center;color:var(--ink-3);font-size:13px;padding:28px 8px;">暂无划线记录，在正文中选中文字即可划线或批注。</div>'}
       </div>
     `;
+    $('btn-drawer-export-md')?.addEventListener('click', async () => {
+      if (_inkHasPending()) {
+        const ok = await manualSaveInk();
+        if (!ok) { toast('批注尚未保存成功，请先处理顶部保存状态后再导出', 4000); return; }
+      }
+      window.location.href = exportUrl;
+    });
     body.querySelectorAll('[data-scope]').forEach((b) => b.addEventListener('click', () => { state.hlScope = b.dataset.scope; renderDrawer(); }));
     body.querySelectorAll('[data-cf]').forEach((b) => b.addEventListener('click', () => { state.hlColorFilter = b.dataset.cf; renderDrawer(); }));
-    body.querySelectorAll('.hl-card').forEach((card) => {
+    body.querySelectorAll('.hl-card[data-jump-bid]').forEach((card) => {
       card.addEventListener('click', async (e) => {
         if (e.target.closest('button')) return;
         const bid = card.dataset.jumpBid;
+        const hasPdfPage = card.dataset.jumpPdfPage !== undefined && card.dataset.jumpPdfPage !== '';
+        if (hasPdfPage) {
+          const pno = parseInt(card.dataset.jumpPdfPage, 10);
+          if (state.currentBook?.id !== bid) {
+            await openBook(bid, { pageIdx: pno, pdfViewMode: 'original' });
+          } else {
+            const modeChanged = state.pdfViewMode !== 'original';
+            if (modeChanged) {
+              state.pdfViewMode = 'original';
+              try { localStorage.setItem('aura_pdf_mode_' + bid, 'original'); } catch {}
+              syncPdfModeBtn();
+            }
+            const owner = state.toc.find((c) => typeof c.pageStart === 'number' && pno >= c.pageStart && pno <= c.pageEnd);
+            const targetCh = owner ? owner.idx : 0;
+            if (state.chapter?.idx !== targetCh) {
+              await loadChapter(targetCh, { pageIdx: pno });
+            } else if (modeChanged) {
+              renderChapterContent();
+              requestAnimationFrame(() => scrollToTargetPage(pno));
+            } else {
+              scrollToTargetPage(pno);
+            }
+          }
+          return;
+        }
         const ch = parseInt(card.dataset.jumpCh, 10);
         const p = parseInt(card.dataset.jumpP, 10);
         if (state.currentBook?.id !== bid) {
@@ -4093,26 +4271,63 @@ $('edit-book-save').addEventListener('click', async () => {
   loadLibrary();
 });
 
+let _allHlFilter = { q: '', bookId: 'all', color: 'all' };
+function _syncAllHlBookOptions(bookMap) {
+  const sel = $('all-hl-book');
+  if (!sel) return;
+  const counts = {};
+  for (const h of state.allHighlights) counts[h.bookId] = (counts[h.bookId] || 0) + 1;
+  const bookIds = Object.keys(counts).sort((a, b) => (counts[b] - counts[a]));
+  if (_allHlFilter.bookId !== 'all' && !counts[_allHlFilter.bookId]) _allHlFilter.bookId = 'all';
+  sel.innerHTML = `<option value="all">全部书籍 (${state.allHighlights.length})</option>` + bookIds.map((bid) => {
+    const title = bookMap[bid] || '未知书籍';
+    return `<option value="${escapeHtml(bid)}">${escapeHtml(title.slice(0, 18))} (${counts[bid]})</option>`;
+  }).join('');
+  sel.value = _allHlFilter.bookId;
+}
 function renderAllHighlights(items) {
-  state.allHighlights = items || [];
+  if (Array.isArray(items)) state.allHighlights = items;
   const bookMap = Object.fromEntries(state.books.map((b) => [b.id, b.title]));
-  $('all-hl-list').innerHTML = state.allHighlights.length ? state.allHighlights.map((h) => `
-    <div class="hl-card" data-color="${h.color}" data-go-bid="${h.bookId}" data-go-ch="${h.chapterIdx}" data-go-p="${h.paraIdx}">
+  _syncAllHlBookOptions(bookMap);
+  const q = (_allHlFilter.q || '').trim().toLowerCase();
+  const filtered = state.allHighlights.filter((h) => {
+    if (_allHlFilter.bookId !== 'all' && h.bookId !== _allHlFilter.bookId) return false;
+    if (_allHlFilter.color !== 'all') {
+      const c = h.color === 'coral' ? 'red' : (h.color || 'amber');
+      if (c !== _allHlFilter.color) return false;
+    }
+    if (q) {
+      const hay = `${h.quote || ''} ${h.note || ''} ${bookMap[h.bookId] || ''} ${h.chapterTitle || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if ($('all-hl-count')) {
+    $('all-hl-count').textContent = filtered.length === state.allHighlights.length
+      ? `· ${state.allHighlights.length} 条`
+      : `· ${filtered.length} / ${state.allHighlights.length} 条`;
+  }
+  $('all-hl-list').innerHTML = filtered.length ? filtered.map((h) => `
+    <div class="hl-card" data-color="${h.color}" data-go-bid="${h.bookId}" data-go-ch="${h.chapterIdx}" data-go-p="${h.paraIdx}" ${h.kind === 'pdf_text' ? `data-go-pdf-page="${h.pageIdx}"` : ''}>
       <div class="hl-quote">${escapeHtml(h.quote)}</div>
       ${h.note ? `<div class="hl-note">${escapeHtml(h.note)}</div>` : ''}
       <div class="hl-meta">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">《${escapeHtml(bookMap[h.bookId] || '')}》· ${escapeHtml(h.chapterTitle || '')}</span>
         <div class="hl-actions">
-          <button class="hl-delete-btn" data-global-delete-hl="${h.id}" title="删除这条划线与批注" aria-label="删除">${HL_TRASH_SVG}</button>
+          <button class="hl-delete-btn" data-global-delete-hl="${h.id}" title="${h.kind === 'pdf_text' ? '删除这条页边批注' : '删除这条划线与批注'}" aria-label="删除">${HL_TRASH_SVG}</button>
         </div>
       </div>
     </div>
-  `).join('') : '<div style="text-align:center;color:var(--ink-3);padding:32px;">还没有任何划线记录</div>';
+  `).join('') : `<div style="text-align:center;color:var(--ink-3);padding:32px;">${state.allHighlights.length ? '没有符合筛选条件的划线' : '还没有任何划线记录'}</div>`;
   $('all-hl-list').querySelectorAll('.hl-card').forEach((c) => {
     c.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
       closeModal('all-hl-modal');
-      openBook(c.dataset.goBid, { chapterIdx: +c.dataset.goCh, paraIdx: +c.dataset.goP });
+      if (c.dataset.goPdfPage !== undefined && c.dataset.goPdfPage !== '') {
+        openBook(c.dataset.goBid, { pageIdx: +c.dataset.goPdfPage, pdfViewMode: 'original' });
+      } else {
+        openBook(c.dataset.goBid, { chapterIdx: +c.dataset.goCh, paraIdx: +c.dataset.goP });
+      }
     });
   });
   $('all-hl-list').querySelectorAll('[data-global-delete-hl]').forEach((b) => {
@@ -4124,8 +4339,26 @@ function renderAllHighlights(items) {
     });
   });
 }
+$('all-hl-search')?.addEventListener('input', (e) => {
+  _allHlFilter.q = e.target.value;
+  renderAllHighlights();
+});
+$('all-hl-book')?.addEventListener('change', (e) => {
+  _allHlFilter.bookId = e.target.value || 'all';
+  renderAllHighlights();
+});
+$('all-hl-colors')?.querySelectorAll('[data-all-hl-color]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    _allHlFilter.color = btn.dataset.allHlColor;
+    $('all-hl-colors').querySelectorAll('[data-all-hl-color]').forEach((b) => b.classList.toggle('active', b === btn));
+    renderAllHighlights();
+  });
+});
 $('btn-all-hl').addEventListener('click', async () => {
-  const data = await api('/api/highlights');
+  _allHlFilter = { q: '', bookId: 'all', color: 'all' };
+  if ($('all-hl-search')) $('all-hl-search').value = '';
+  $('all-hl-colors')?.querySelectorAll('[data-all-hl-color]').forEach((b) => b.classList.toggle('active', b.dataset.allHlColor === 'all'));
+  const data = await api('/api/highlights?include_pdf_texts=1');
   renderAllHighlights(data.items || []);
   $('all-hl-modal').classList.add('open');
 });
@@ -4150,7 +4383,12 @@ $('btn-check-update')?.addEventListener('click', async () => {
   }
 });
 
-$('btn-export-all-hl').addEventListener('click', () => { window.location.href = '/api/highlights/export'; });
+$('btn-export-all-hl').addEventListener('click', () => {
+  const bid = _allHlFilter.bookId;
+  window.location.href = bid && bid !== 'all'
+    ? `/api/highlights/export?book_id=${encodeURIComponent(bid)}`
+    : '/api/highlights/export';
+});
 
 // Drag & Drop import (only trigger for external OS files, never page images/text)
 function isExternalFileDrag(e) {
@@ -4208,8 +4446,19 @@ $('ink-save-state')?.addEventListener('click', () => {
 });
 $('btn-global-save')?.addEventListener('click', manualSaveAll);
 
-let _appCurrentVersion = '1.0.4';
+let _appCurrentVersion = '1.0.5';
 const AURA_WHATS_NEW = [
+  {
+    version: '1.0.5',
+    title: '自由批注全打通，目录与检索更顺手',
+    items: [
+      'PDF 页边自由文本框支持拖动右边缘调宽并记住宽度，导出带批注 PDF 时同步保持排版。',
+      'PDF 自由批注全面接入本书侧栏、首页「全部划线」与 Markdown 导出，支持点击跳页、问 AI 与随手删除。',
+      '首页「全部划线与批注」新增关键词搜索、按书筛选、三色分类与按书导出。',
+      '修复 EPUB 同文件多篇目（#锚点）、纯 EPUB3 目录及含中文/空格路径的目录精准跳转。',
+      '临时只读预览关闭、重启或导入书库后自动清理缓存与封面，真正零残留；书库与设置文件升级原子写入。',
+    ],
+  },
   {
     version: '1.0.4',
     title: '多级目录、顺滑手写与零复制预览',

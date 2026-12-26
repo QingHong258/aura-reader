@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import edge_tts
 from parsers import parse_book, parse_pdf_chapter
 
-APP_VERSION = '1.0.4'
+APP_VERSION = '1.0.5'
 GITHUB_REPO = 'QingHong258/aura-reader'
 
 if getattr(sys, 'frozen', False):
@@ -90,6 +90,22 @@ def _record_data_location(target_dir: str):
         pass
 
 
+def cleanup_temp_cache(tid: str = ''):
+    """Remove temporary read-only preview caches without touching real library caches."""
+    if not os.path.isdir(PDF_CACHE_DIR):
+        return
+    if tid:
+        target = os.path.join(PDF_CACHE_DIR, tid)
+        if tid.startswith('tmp_') and os.path.isdir(target):
+            shutil.rmtree(target, ignore_errors=True)
+        return
+    for name in os.listdir(PDF_CACHE_DIR):
+        if name.startswith('tmp_') or name == '_tmp_covers':
+            p = os.path.join(PDF_CACHE_DIR, name)
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+
+
 def _init_storage():
     chosen = None
     if os.path.isfile(STORAGE_CONFIG_FILE):
@@ -115,6 +131,7 @@ def _init_storage():
     if not chosen:
         chosen = DEFAULT_DATA_DIR
     _apply_data_dir(chosen)
+    cleanup_temp_cache()
     if os.path.isfile(os.path.join(DATA_DIR, 'library.json')):
         _record_data_location(DATA_DIR)
 
@@ -231,10 +248,7 @@ def _load_json(path, default):
 
 
 def _save_json(path, data):
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    _atomic_write_json(path, data, keep_backup=False)
 
 
 def _get_library():
@@ -373,7 +387,7 @@ def _get_parsed(book_meta):
         _PARSED_CACHE.move_to_end(bid)
         return _PARSED_CACHE[bid]
     fp = _book_file_path(book_meta)
-    covers_target = os.path.join(PDF_CACHE_DIR, '_tmp_covers') if book_meta.get('temporary') else COVERS_DIR
+    covers_target = os.path.join(PDF_CACHE_DIR, bid) if book_meta.get('temporary') else COVERS_DIR
     parsed = parse_book(fp, bid, covers_target, default_title=book_meta.get('title', ''))
     _cache_put_parsed(bid, parsed)
     return parsed
@@ -400,12 +414,55 @@ def _normalize_chat_url(base_url: str) -> str:
     return u + '/v1/chat/completions'
 
 
+def _ink_hex_to_hl_color(hex_val) -> str:
+    h = str(hex_val or '').lower()
+    if h == '#e0455a':
+        return 'red'
+    if h in ('#f2b00c', '#d89b14'):
+        return 'amber'
+    return 'blue'
+
+
+def _collect_pdf_free_texts(lib: dict, book_id=None) -> dict:
+    """Return {book_id: [(pno, y, text, color, tid), ...]} sorted by (pno, y)."""
+    out = {}
+    target_bids = [book_id] if book_id else list(lib.keys())
+    for bid in target_bids:
+        b = lib.get(bid)
+        if not b or b.get('format') != 'PDF':
+            continue
+        pages = _get_pdf_ink(bid).get('pages', {})
+        notes = []
+        for p_key, pdata in pages.items():
+            try:
+                pno = int(p_key)
+            except (TypeError, ValueError):
+                continue
+            for tb in (pdata.get('texts') or []):
+                txt = (tb.get('text') or '').strip()
+                if txt:
+                    notes.append((pno, float(tb.get('y', 0) or 0), txt, _ink_hex_to_hl_color(tb.get('color')), tb.get('id') or ''))
+        if notes:
+            notes.sort(key=lambda x: (x[0], x[1]))
+            out[bid] = notes
+    return out
+
+
 def _export_markdown(book_id=None) -> str:
     lib = {b['id']: b for b in _get_library().get('books', [])}
     items = _get_highlights().get('items', [])
     if book_id:
         items = [x for x in items if x.get('bookId') == book_id]
-    if not items:
+
+    by_book = {}
+    for it in items:
+        by_book.setdefault(it['bookId'], []).append(it)
+
+    pdf_texts_by_book = _collect_pdf_free_texts(lib, book_id)
+    for bid in pdf_texts_by_book:
+        by_book.setdefault(bid, [])
+
+    if not by_book:
         return '# 划线与批注\n\n（暂无记录）\n'
 
     color_labels = {
@@ -415,9 +472,6 @@ def _export_markdown(book_id=None) -> str:
         'coral': '摘录',
         'sage': '论点',
     }
-    by_book = {}
-    for it in items:
-        by_book.setdefault(it['bookId'], []).append(it)
 
     lines = ['# 阅读划线与批注', '']
     for bid, group in by_book.items():
@@ -443,6 +497,14 @@ def _export_markdown(book_id=None) -> str:
             if note:
                 lines.append(f'>\n> *批注*：{note}')
             lines.append('')
+        ft_notes = pdf_texts_by_book.get(bid)
+        if ft_notes:
+            lines.append('### PDF 原版页 · 页边自由批注')
+            lines.append('')
+            for pno, _, txt, _, _ in ft_notes:
+                txt_md = txt.replace('\r\n', '\n').replace('\n', '\n> ')
+                lines.append(f'> **[第 {pno + 1} 页 · 页边批注]** {txt_md}')
+                lines.append('')
     return '\n'.join(lines)
 
 
@@ -816,6 +878,25 @@ def _save_pdf_ink_page(bid: str, pno: int, raw_page: dict, base_rev: int) -> dic
         return page
 
 
+def _delete_pdf_ink_text(bid: str, pno: int, tid: str) -> dict:
+    if pno < 0 or pno > 1_000_000:
+        raise ValueError('无效页码')
+    with _LOCK:
+        _migrate_legacy_ink(bid)
+        current = _read_ink_page(bid, pno)
+        if not current:
+            return {'ok': False, 'deleted': False}
+        texts_in = current.get('texts') or []
+        texts_out = [t for t in texts_in if t.get('id') != tid]
+        if len(texts_out) == len(texts_in):
+            return {'ok': False, 'deleted': False}
+        page = _normalize_ink_page({'strokes': current.get('strokes') or [], 'texts': texts_out})
+        page['rev'] = int(current.get('rev') or 0) + 1
+        page['updatedAt'] = int(time.time() * 1000)
+        _atomic_write_json(_ink_page_path(bid, pno), page, keep_backup=True)
+        return {'ok': True, 'deleted': True, 'rev': page['rev']}
+
+
 def _save_pdf_ink(bid: str, data: dict):
     """Legacy whole-book endpoint kept for compatibility/tests.
 
@@ -897,8 +978,10 @@ def _export_annotated_pdf_bytes(book_meta) -> bytes:
                 has_cjk = any(ord(ch) > 127 for ch in txt)
                 fname = 'china-s' if has_cjk else 'helv'
 
+                custom_w = float(tb.get('w') or 0)
+                pref_w = max(80.0, min(pw - x - 8, custom_w * pw)) if custom_w > 0.05 else max(180.0, pw * 0.42)
                 candidates = [
-                    (pymupdf.Rect(x, y, min(pw - 8, x + max(180.0, pw * 0.42)), min(ph - 8, y + ph * 0.35)), fs),
+                    (pymupdf.Rect(x, y, min(pw - 8, x + pref_w), min(ph - 8, y + ph * 0.35)), fs),
                     (pymupdf.Rect(x, y, max(x + 40, pw - 12), max(y + 20, ph - 12)), fs),
                 ]
                 for scale in (0.85, 0.72, 0.6):
@@ -1070,7 +1153,7 @@ def _open_temp_book(src_path: str) -> dict:
 
     tid = 'tmp_' + uuid.uuid4().hex[:10]
     orig_stem = os.path.splitext(os.path.basename(src))[0].strip()
-    covers_tmp = os.path.join(PDF_CACHE_DIR, '_tmp_covers')
+    covers_tmp = os.path.join(PDF_CACHE_DIR, tid)
     parsed = parse_book(src, tid, covers_tmp, default_title=orig_stem)
     meta = {
         'id': tid,
@@ -1095,6 +1178,7 @@ def _open_temp_book(src_path: str) -> dict:
         while len(_TEMP_BOOKS) > _TEMP_BOOKS_MAX:
             old_id, _ = _TEMP_BOOKS.popitem(last=False)
             _PARSED_CACHE.pop(old_id, None)
+            cleanup_temp_cache(old_id)
     _cache_put_parsed(tid, parsed)
     return {'book': meta, 'temporary': True}
 
@@ -1109,6 +1193,7 @@ def _promote_temp_book(tid: str) -> dict:
     with _LOCK:
         _TEMP_BOOKS.pop(tid, None)
         _PARSED_CACHE.pop(tid, None)
+        cleanup_temp_cache(tid)
     return res
 
 
@@ -1278,9 +1363,27 @@ class ReaderHandler(BaseHTTPRequestHandler):
 
         if p == '/api/highlights':
             book_id = qs.get('book_id', [None])[0]
-            items = _get_highlights().get('items', [])
+            include_pdf = qs.get('include_pdf_texts', ['0'])[0] == '1'
+            items = list(_get_highlights().get('items', []))
             if book_id:
                 items = [x for x in items if x.get('bookId') == book_id]
+            if include_pdf:
+                lib = {b['id']: b for b in _get_library().get('books', [])}
+                for bid, notes in _collect_pdf_free_texts(lib, book_id).items():
+                    for pno, _, txt, col, tid in notes:
+                        items.append({
+                            'id': f'pdftext:{bid}:{pno}:{tid}',
+                            'kind': 'pdf_text',
+                            'bookId': bid,
+                            'pageIdx': pno,
+                            'textId': tid,
+                            'chapterIdx': 0,
+                            'chapterTitle': f'第 {pno + 1} 页 · 页边自由批注',
+                            'paraIdx': -1,
+                            'quote': txt,
+                            'note': '',
+                            'color': col,
+                        })
             return self._send_json({'items': items})
 
         if p == '/api/highlights/export':
@@ -1813,6 +1916,14 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 _save_json(LIBRARY_FILE, lib)
             return self._send_json({'book': meta})
 
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_ink/text/(\d+)/([^/]+)$', p)
+        if m:
+            bid, pno, tid = m.group(1), int(m.group(2)), urllib.parse.unquote(m.group(3))
+            res = _delete_pdf_ink_text(bid, pno, tid)
+            if not res.get('deleted'):
+                return self._send_json({'error': '页边批注不存在'}, 404)
+            return self._send_json(res)
+
         m = re.match(r'^/api/highlights/([a-zA-Z0-9_-]+)$', p)
         if m:
             hid = m.group(1)
@@ -1901,6 +2012,14 @@ class ReaderHandler(BaseHTTPRequestHandler):
             if os.path.isdir(ink_dir):
                 shutil.rmtree(ink_dir, ignore_errors=True)
             return self._send_json({'ok': True})
+
+        m = re.match(r'^/api/books/([a-zA-Z0-9_-]+)/pdf_ink/text/(\d+)/([^/]+)$', p)
+        if m:
+            bid, pno, tid = m.group(1), int(m.group(2)), urllib.parse.unquote(m.group(3))
+            res = _delete_pdf_ink_text(bid, pno, tid)
+            if not res.get('deleted'):
+                return self._send_json({'error': '页边批注不存在'}, 404)
+            return self._send_json(res)
 
         m = re.match(r'^/api/highlights/([a-zA-Z0-9_-]+)$', p)
         if m:

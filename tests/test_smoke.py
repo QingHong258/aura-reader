@@ -273,7 +273,14 @@ def test_end_to_end():
             assert '短批注OK' in full_text, 'Short Chinese note missing from exported PDF'
             assert 'TAIL_MARKER_OK' in full_text, 'Long overflow note was truncated/lost in exported PDF'
             assert len(out_doc[0].get_drawings()) >= 1, 'Vector stroke missing from exported PDF'
-        print('[PASS] PDF ink & long-text overflow export verification')
+        with urllib.request.urlopen(f'{base}/api/highlights/export?book_id={bid}') as mr:
+            md_out = mr.read().decode('utf-8')
+            assert 'PDF 原版页 · 页边自由批注' in md_out, 'PDF free-text section missing from Markdown export'
+            assert '短批注OK' in md_out, 'Short PDF free-text note missing from Markdown export'
+        with urllib.request.urlopen(f'{base}/api/highlights?include_pdf_texts=1') as hr_all:
+            all_items = json.loads(hr_all.read().decode('utf-8'))['items']
+            assert any(x.get('kind') == 'pdf_text' and x.get('quote') == '短批注OK' for x in all_items), 'PDF free-text missing from global highlights'
+        print('[PASS] PDF ink & long-text overflow export verification (+ Markdown & global free-text)')
 
         # 4d. Per-page revisioned storage, 409 conflict, .bak creation/recovery
         with urllib.request.urlopen(f'{base}/api/books/{bid}/pdf_ink') as ir:
@@ -331,6 +338,16 @@ def test_end_to_end():
         assert not os.path.exists(legacy_path)
         assert os.path.isfile(os.path.join(srv.PDF_INK_DIR, f'{legacy_bid}.legacy-v1.bak'))
         print('[PASS] v1.0.2 monolithic ink lossless migration')
+
+        # 4f. Single PDF free-text delete endpoint (used by homepage global highlights modal)
+        del_ft = urllib.request.Request(f'{base}/api/books/{bid}/pdf_ink/text/0/t1', method='DELETE')
+        with urllib.request.urlopen(del_ft) as dr:
+            del_res = json.loads(dr.read().decode('utf-8'))
+        assert del_res.get('deleted') is True and del_res.get('rev') == 2
+        with urllib.request.urlopen(f'{base}/api/highlights?include_pdf_texts=1') as hr_after:
+            after_items = json.loads(hr_after.read().decode('utf-8'))['items']
+            assert not any(x.get('textId') == 't1' for x in after_items)
+        print('[PASS] Global PDF free-text single delete endpoint')
 
         # 5. Cascade delete
         urllib.request.urlopen(urllib.request.Request(f'{base}/api/books/{bid}', method='DELETE')).read()

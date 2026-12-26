@@ -6,12 +6,12 @@
 
 <p align="center">
   <strong>极简、羽毛级、零绑定的本地桌面电子书阅读器</strong><br />
-  <sub>纯源码仅 ~305 KB · 无 Electron 巨型框架 · 支持 EPUB / PDF / TXT / Markdown · PDF 自由画笔批注与导出 · 流式翻译 · AI 共读 · Edge TTS 朗读</sub>
+  <sub>纯源码仅 ~326 KB · 无 Electron 巨型框架 · 支持 EPUB / PDF / TXT / Markdown · PDF 自由画笔批注与导出 · 流式翻译 · AI 共读 · Edge TTS 朗读</sub>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.0.4-2c6d4e" alt="Version" />
-  <img src="https://img.shields.io/badge/Source%20Code-305%20KB-4fa67a" alt="Code Size" />
+  <img src="https://img.shields.io/badge/Version-v1.0.5-2c6d4e" alt="Version" />
+  <img src="https://img.shields.io/badge/Source%20Code-326%20KB-4fa67a" alt="Code Size" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab" alt="Python" />
   <img src="https://img.shields.io/badge/License-AGPL--3.0-8b5638" alt="License" />
 </p>
@@ -23,7 +23,7 @@
 
 ## 核心特性
 
-- **极速轻量，拒绝臃肿**：全套前后端纯原生代码仅 **~305 KB**（零 React / Vue / Electron / PDF.js），Windows 绿色版压缩包仅 **~30 MB**，复用系统 Edge / Chrome 独立窗口（关闭窗口自动退出后台服务，无 Edge/Chrome 时自动回退默认浏览器），后端 3 本书 LRU 内存上限。
+- **极速轻量，拒绝臃肿**：全套前后端纯原生代码仅 **~326 KB**（零 React / Vue / Electron / PDF.js），Windows 绿色版压缩包仅 **~30 MB**，复用系统 Edge / Chrome 独立窗口（关闭窗口自动退出后台服务，无 Edge/Chrome 时自动回退默认浏览器），后端 3 本书 LRU 内存上限。
 - **多格式阅读与大 PDF 秒开**：
   - 原生支持 **EPUB / PDF / TXT / Markdown**，直接拖入窗口即可导入；
   - **PDF 按章懒加载**：实测 1,090 页大部头 PDF 从 24 秒优化至 **~0.26 秒秒开**；
@@ -53,7 +53,7 @@
 ## 快速开始
 
 ### 方式一：Windows 绿色免安装版（推荐普通用户）
-1. 前往本仓库右侧 **[Releases](../../releases)** 下载 `灵光阅读-v1.0.4-绿色免安装版.zip`；
+1. 前往本仓库右侧 **[Releases](../../releases)** 下载 `灵光阅读-v1.0.5-绿色免安装版.zip`；
 2. 完整解压到任意目录，双击 **`灵光阅读.exe`** 即可使用（无需安装 Python）；
 3. 首次运行如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」即可。
 
@@ -76,7 +76,7 @@ python launcher.py
 pip install pyinstaller
 powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1
 ```
-打包脚本会自动压缩内嵌静态前端、剔除未使用的 PyMuPDF 可选模型与 Tk 运行时、写入 `.exe` 版本与版权属性，并在 `dist/` 下生成纯净的 `灵光阅读-v1.0.4-绿色免安装版.zip`（绝不包含本地 `data/` 与 `storage.json`）。
+打包脚本会自动压缩内嵌静态前端、剔除未使用的 PyMuPDF 可选模型与 Tk 运行时、写入 `.exe` 版本与版权属性，并在 `dist/` 下生成纯净的 `灵光阅读-v1.0.5-绿色免安装版.zip`（绝不包含本地 `data/` 与 `storage.json`）。
 
 ### 运行自动化回归测试
 ```bash
