@@ -1,0 +1,37 @@
+{
+    "version": "1.0.5",
+    "description": "极简、轻量、本地优先的电子书阅读器（EPUB / PDF / TXT / Markdown）",
+    "homepage": "https://github.com/QingHong258/aura-reader",
+    "license": "AGPL-3.0-only",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/QingHong258/aura-reader/releases/download/v1.0.5/v1.0.5.zip",
+            "hash": "e3926e3ec190037fb1eac0cba140e45dd39eea387b0d47e1e544e71190c18e85"
+        }
+    },
+    "extract_dir": "灵光阅读",
+    "bin": [
+        [
+            "灵光阅读.exe",
+            "aura-reader"
+        ]
+    ],
+    "shortcuts": [
+        [
+            "灵光阅读.exe",
+            "灵光阅读"
+        ]
+    ],
+    "persist": [
+        "data",
+        "storage.json"
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/QingHong258/aura-reader/releases/download/v$version/v$version.zip"
+            }
+        }
+    }
+}

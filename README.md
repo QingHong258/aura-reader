@@ -57,7 +57,14 @@
 2. 完整解压到任意目录，双击 **`灵光阅读.exe`** 即可使用（无需安装 Python）；
 3. 首次运行如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」即可。
 
-### 方式二：源码运行（Windows / macOS / Linux）
+### 方式二：通过 Scoop 安装（Windows）
+```powershell
+scoop bucket add aura-reader https://github.com/QingHong258/aura-reader
+scoop install aura-reader/aura-reader
+```
+安装后会自动创建开始菜单快捷方式「灵光阅读」及命令行入口 `aura-reader`，升级时自动保留本地书库与配置。
+
+### 方式三：源码运行（Windows / macOS / Linux）
 需要 Python 3.10+：
 
 ```bash
